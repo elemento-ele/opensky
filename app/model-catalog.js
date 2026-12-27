@@ -18,16 +18,16 @@ const CATALOG = {
 
 const positive = (v) =>
   typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
-// Catalog entries are provider-specific: "google/…" models are served by
-// OpenRouter, the bare Gemini names by Google directly. With a provider
-// given, an entry for the other route does not apply; without one, the
-// old any-route lookup stays for callers that do not know it.
+// Catalog entries are provider-specific: "google/…" models are served by a
+// gateway (OpenRouter, Vercel), the bare Gemini names by Google directly.
+// With a provider given, an entry for the other route does not apply;
+// without one, the old any-route lookup stays for callers that do not know it.
 function catalogFor(model, provider) {
   const name = String(model || "").trim();
   const entry = CATALOG[name];
   if (!entry || !provider) return entry || null;
   const routed = name.startsWith("google/");
-  const viaRouter = ["routerlive", "openrouter"].includes(provider);
+  const viaRouter = ["routerlive", "openrouter", "vercel"].includes(provider);
   const direct = ["gemini", "google"].includes(provider);
   if ((routed && !viaRouter) || (!routed && !direct)) return null;
   return entry;

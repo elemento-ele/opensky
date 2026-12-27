@@ -456,6 +456,10 @@ test("model catalog is finite and provider-aware", () => {
     contextSizeFor("google/gemini-3.8-live", {}, "routerlive"),
     131072,
   );
+  // Vercel offers google/gemini-4-neon too (app/ai.js), so its context
+  // size shows instead of "unknown".
+  assert.equal(contextSizeFor("google/gemini-4-neon", {}, "vercel"), 1048576);
+  assert.equal(contextSizeFor("google/gemini-4-neon", {}, "google"), null);
   assert.equal(tpmLimitInfo({}, {}, "gemini-4-live", "openrouter"), null);
   assert.deepEqual(tpmLimitInfo({}, {}, "gemini-4-live", "gemini"), {
     limit: 65000,
