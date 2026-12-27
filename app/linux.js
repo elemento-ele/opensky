@@ -513,20 +513,32 @@ function linux(env = process.env, exec = run, keys = spareKeys({ env })) {
     async drag(from, to) {
       supported();
       if (hypr) throw Error("Drag is not available on this desktop yet.");
-      await exec("xdotool", [
-        "mousemove",
-        String(from.x),
-        String(from.y),
-        "mousedown",
-        "1",
-      ]);
-      for (let i = 1; i <= 8; i++)
+      // The button must come back up even if a move fails halfway,
+      // or the person's desktop is left mid-drag.
+      let failure;
+      try {
         await exec("xdotool", [
           "mousemove",
-          String(Math.round(from.x + ((to.x - from.x) * i) / 8)),
-          String(Math.round(from.y + ((to.y - from.y) * i) / 8)),
+          String(from.x),
+          String(from.y),
+          "mousedown",
+          "1",
         ]);
-      await exec("xdotool", ["mouseup", "1"]);
+        for (let i = 1; i <= 8; i++)
+          await exec("xdotool", [
+            "mousemove",
+            String(Math.round(from.x + ((to.x - from.x) * i) / 8)),
+            String(Math.round(from.y + ((to.y - from.y) * i) / 8)),
+          ]);
+      } catch (error) {
+        failure = error;
+      }
+      try {
+        await exec("xdotool", ["mouseup", "1"]);
+      } catch (error) {
+        failure ??= error;
+      }
+      if (failure) throw failure;
     },
     async press(value, signal, expected) {
       supported();

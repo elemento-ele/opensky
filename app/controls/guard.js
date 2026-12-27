@@ -15,7 +15,7 @@ const {
   usesReference,
 } = require("../commands");
 const { unsupported } = require("../window-only");
-const { cost, needsHand } = require("./cost");
+const { cost, named, needsHand } = require("./cost");
 const { asksPermission, modeName } = require("../permission-mode");
 const { isRecoverablePause } = require("../recovery");
 
@@ -30,7 +30,7 @@ const elsewhere =
 const changed =
   "The screen changed. Check the result in the new image before continuing.";
 const safeKey =
-  /^(?:tab|shift\+tab|escape|left|right|up|down|home|end|pageup|pagedown|primary\+[lfta=\-1-9]|ctrl\+(?:shift\+)?tab)$/i;
+  /^(?:tab|shift\+tab|escape|left|right|up|down|home|end|pageup|pagedown|primary\+[lfta=\-1-9]|ctrl\+(?:shift\+)?tab|volume_(?:up|down|mute)|media_(?:play_pause|next|previous))$/i;
 
 // A model cannot grant itself permission with a "confirmed" flag or a reply.
 // Unknown targets get the same review as explicitly sensitive ones.
@@ -73,15 +73,58 @@ function verifyClick(step, items) {
     .map((item) => ({ item, name: normalizeLabel(item?.name) }))
     .filter(({ name }) => name);
   const exact = named.filter(({ name }) => name === label || name === bare);
+  // Partial matches are whole words only: "the" inside "Other" and
+  // "Pay" inside "Payment" are not that control. A generic or very
+  // short label names nothing, so it never corrects a click.
+  const tokens = (text) => text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const generic = new Set([
+    "the",
+    "a",
+    "an",
+    "button",
+    "link",
+    "tab",
+    "menu",
+    "item",
+    "icon",
+    "option",
+    "click",
+    "press",
+  ]);
+  const bareTokens = tokens(bare);
+  // Scripts without spaces have no word boundaries to check; a
+  // two-character label there is a whole word, not a fragment.
+  const unspaced = /[぀-ヿ㐀-鿿가-힯]/u;
+  const meaningful =
+    bareTokens.some((token) => token.length >= 3 && !generic.has(token)) ||
+    (unspaced.test(bare) && bare.length >= 2);
+  if (!exact.length && !meaningful)
+    return {
+      ok: true,
+      step,
+      item: hit(items, step.x, step.y),
+      unverified: true,
+    };
+  const contains = (whole, part) =>
+    part.length > 0 &&
+    whole.some(
+      (_, i) =>
+        i + part.length <= whole.length &&
+        part.every((token, j) => whole[i + j] === token),
+    );
   const matches = (
     exact.length
       ? exact
-      : named.filter(
-          ({ name }) =>
-            name.includes(label) ||
-            name.includes(bare) ||
-            (name.length >= 3 && label.includes(name)),
-        )
+      : named.filter(({ name }) => {
+          if (unspaced.test(name) || unspaced.test(bare))
+            return name.includes(bare) || bare.includes(name);
+          const nameTokens = tokens(name);
+          return (
+            contains(nameTokens, bareTokens) ||
+            (nameTokens.some((t) => t.length >= 3 && !generic.has(t)) &&
+              contains(bareTokens, nameTokens))
+          );
+        })
   ).map(({ item }) => item);
   if (!matches.length) {
     // Text that names no control (e.g. model claiming "approved") is not a
@@ -124,6 +167,17 @@ function verifyClick(step, items) {
 function snapClick(step, items) {
   if (!step?.action?.includes("click") || step.x == null || !items?.length)
     return { step, item: null, snapped: false };
+  // Overlapping controls under the point are ambiguous: never snap
+  // onto one of them and pretend the target is known.
+  const covering = items.filter(
+    (item) =>
+      [item.left, item.top, item.w, item.h].every(Number.isFinite) &&
+      step.x >= item.left &&
+      step.x < item.left + item.w &&
+      step.y >= item.top &&
+      step.y < item.top + item.h,
+  );
+  if (covering.length > 1) return { step, item: null, snapped: false };
   const under = hit(items, step.x, step.y);
   const ranked = items
     .map((item) => {
@@ -158,6 +212,11 @@ function expectedState(step, control) {
 function needsReview(step) {
   // A control's name comes from the active app and cannot establish intent.
   if (step.action.includes("click")) return true;
+  // A drag can move, delete or send just like a click, so it goes
+  // through review and the patch check. Permission mode decides who
+  // is asked: Ask asks for every model drag, Auto/Turbo only when
+  // the drag's effect or target is risky/hard (see cost.js).
+  if (step.action === "drag") return true;
   if (step.action === "press") return !safeKey.test(step.text);
   return ["record", "copy_region", "type"].includes(step.action);
 }
@@ -834,10 +893,18 @@ class Guard {
     // knows who has the keyboard and the screen changed.
     if (this.unplaced && keys(step) && needsReview(step)) redrawn(step);
     const click = step.action.includes("click");
+    const drag = step.action === "drag";
     let item =
-      click && step.x != null && observation
+      (click || drag) && step.x != null && observation
         ? hit(await (observation.map ??= this.map()), step.x, step.y)
         : null;
+    if (drag && step.x2 != null && observation) {
+      // The drop target counts too: dragging onto Trash/Delete is a
+      // delete even when the thing being dragged has a harmless name.
+      const items = await (observation.map ??= this.map());
+      const dest = hit(items, step.x2, step.y2);
+      if (dest && (named(dest.name) || !item)) item = dest;
+    }
     signal.throwIfAborted();
     const goal = capture?.goal;
     if (
@@ -869,7 +936,7 @@ class Guard {
       }
     }
     if (
-      click &&
+      (click || drag) &&
       this.scope?.active &&
       (!centerButton(step, item) || background)
     )
@@ -1036,8 +1103,17 @@ class Guard {
         }
         this.aimed = at;
       }
+      // A drag must still start and end where the picture showed:
+      // check both patches, not only where the button goes down.
       const same =
-        this.patchMatches(frame, now, step, area) ||
+        (this.patchMatches(frame, now, step, area) &&
+          (!drag ||
+            this.patchMatches(
+              frame,
+              now,
+              asClick({ x: step.x2, y: step.y2 }),
+              area,
+            ))) ||
         (await this.lively(before, step, now, area));
       if (same) break;
       if (same === null) looks = 1;
@@ -1140,8 +1216,11 @@ class Guard {
       // Never send a second click. If the app was asked but hasn't answered, the
       // screen tells whether it worked, as after a click with the pointer.
       if (ok !== true && ok !== "sent")
-        throw Error(
-          "Paused · Couldn’t confirm this button. No second click was sent.",
+        throw Object.assign(
+          Error(
+            "Paused · Couldn’t confirm this button. No second click was sent.",
+          ),
+          { sent: true },
         );
       return { pressed: true, hands };
     }
@@ -1256,9 +1335,15 @@ class Guard {
   // an input. Wait until the place is calm, because a video never is. Null means
   // that the request pauses, as it does for any other reason. `ran` has the
   // steps of this call that came before.
-  async lookAgain(error, ran = [], currentStep = null) {
+  async lookAgain(error, ran = [], currentStep = null, currentSent = false) {
     const { signal, capture, observation } = this;
     const auto = modeName(this.reviewMode()) !== "ask";
+    // The current step may already have been sent when this failed
+    // (a native press, a click, then the display changed). Then
+    // nothing here may claim it was not sent or mark the call unsent:
+    // the model must inspect the result, never repeat that step.
+    const sentCurrent =
+      (currentSent || error?.sent) && currentStep && mutates(currentStep);
     // Auto/Turbo: a plain target-changed pause (no redrawn metadata) is
     // recovered the same way: fresh picture, model decides again, no card.
     if (
@@ -1274,11 +1359,14 @@ class Guard {
       this.looks++;
       this.skipped = this.unfinished = true;
       this.newest = this.cached = null;
-      if (capture) capture.unsent = ran.every((s) => !mutates(s));
+      if (capture)
+        capture.unsent = !sentCurrent && ran.every((s) => !mutates(s));
       const count = ran.length;
       return [
         count && `Only the first ${count > 1 ? count + " steps" : "step"} ran.`,
-        "The target moved before the next step finished, so nothing more was sent. Inspect the new image, re-ground the same request, and carry on without asking. Do not repeat a step that ran; if a click already had its effect, continue from the result.",
+        sentCurrent
+          ? "The current step was sent before this failed. Inspect the new image, re-ground the same request, and carry on without asking. Do not repeat that step; if it already had its effect, continue from the result."
+          : "The target moved before the next step finished, so nothing more was sent. Inspect the new image, re-ground the same request, and carry on without asking. Do not repeat a step that ran; if a click already had its effect, continue from the result.",
       ]
         .filter(Boolean)
         .join(" ");
@@ -1342,13 +1430,17 @@ class Guard {
     // The AI may answer with the same call. That's no repeat if nothing in it
     // ran, or only the click that it needs again.
     if (capture)
-      capture.unsent = ran.every(
-        (s) => !mutates(s) || (this.unplaced && s.action.includes("click")),
-      );
+      capture.unsent =
+        !sentCurrent &&
+        ran.every(
+          (s) => !mutates(s) || (this.unplaced && s.action.includes("click")),
+        );
     const count = ran.length;
     return [
       count && `Only the first ${count > 1 ? count + " steps" : "step"} ran.`,
-      "The screen changed before the next step, so it was not sent. Remaining actions were skipped. Inspect the new image and decide again.",
+      sentCurrent
+        ? "The current step was sent before the screen changed. Remaining actions were skipped. Inspect the new image and decide again. Do not repeat that step."
+        : "The screen changed before the next step, so it was not sent. Remaining actions were skipped. Inspect the new image and decide again.",
       this.unplaced && clickFirst(step, this.oneStep()),
       count &&
         `${this.unplaced ? "Apart from that click, do" : "Do"} not repeat a step that ran.`,

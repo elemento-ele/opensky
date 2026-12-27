@@ -27,7 +27,12 @@ function detailRect(width, height, { x, y, w, h }) {
 
 function drawScreen(canvas, source, rect, detail = false) {
   const { x, y, width, height } = rect;
-  const scale = Math.min(1, 1280 / Math.max(width, height));
+  // A close-up is scaled to a 1024px long edge, up as well as down, so
+  // a small crop reaches the model at a readable size. The full frame
+  // stays at most 1280px and is never upscaled.
+  const scale = detail
+    ? 1024 / Math.max(width, height)
+    : Math.min(1, 1280 / Math.max(width, height));
   const w = Math.max(1, Math.round(width * scale));
   const h = Math.max(1, Math.round(height * scale));
   if (canvas.width !== w) canvas.width = w;

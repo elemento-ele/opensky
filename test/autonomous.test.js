@@ -96,7 +96,6 @@ test("every Paused path recovers in Auto/Turbo, card only in Ask", () => {
   const paths = [
     "Paused · The target changed. Ask again.",
     "Paused. Ask to continue.",
-    "Paused a repeated action. Ask to continue.",
     "Paused · This is taking a while. Check the screen, then carry on if it’s going well.",
     "Paused · Waiting for a new screen.",
     "Paused · Click the window on the shared screen, then carry on.",

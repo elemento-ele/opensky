@@ -256,8 +256,14 @@ app
       nativeImage.createFromDataURL(url),
     );
     assert.deepEqual(overview.getSize(), { width: 1280, height: 720 });
-    assert.deepEqual(closeup.getSize(), { width: 800, height: 450 });
-    assert(overview.toBitmap()[2] < 10 && closeup.toBitmap()[2] > 240);
+    assert.deepEqual(closeup.getSize(), { width: 1024, height: 576 });
+    const center = (image) => {
+      const { width, height } = image.getSize();
+      return image.toBitmap()[
+        (Math.floor(height / 2) * width + width / 2) * 4 + 2
+      ];
+    };
+    assert(overview.toBitmap()[2] < 10 && center(closeup) > 240);
     console.log(
       "A native close-up preserves the selected pixels and a separate overview",
     );
@@ -1225,7 +1231,9 @@ app
     await check("innerWidth === 300 && innerHeight === 64");
     checkCompactBounds(bar);
     await run('finish({ kind: "reply", text: "مرحبا ".repeat(200) })');
-    await check("innerHeight > 200 && innerHeight <= 360 && innerWidth === 352");
+    await check(
+      "innerHeight > 200 && innerHeight <= 360 && innerWidth === 352",
+    );
     const reply = 'document.querySelector(".reply")';
     await check(
       `panel.scrollWidth <= panel.clientWidth && ${reply}.scrollHeight > ${reply}.clientHeight`,

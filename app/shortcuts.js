@@ -79,7 +79,8 @@ function shortcut(text, platform) {
       ? 200
       : !amount || amount === "more" || amount === "again"
         ? 600
-        : Number(amount);
+        : // Clamp to the range validate() accepts.
+          Math.min(3000, Number(amount));
     return { action: "scroll", dy: direction === "up" ? -dy : dy };
   }
   if (/^(?:right|double)[ -]click$/.test(text))

@@ -28,7 +28,7 @@ function placeOf({ width, height }, step, area) {
       height: Math.min(height, bottom) - top,
     };
   }
-  return step.action.includes("click")
+  return step.action.includes("click") || step.action === "drag"
     ? around({ width, height }, step, clickPatch)
     : null;
 }

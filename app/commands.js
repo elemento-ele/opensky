@@ -61,7 +61,7 @@ const shortcutHint =
 
 // Every desktop driver accepts these chords.
 const chordPattern =
-  "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown)";
+  "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown|volume_(?:up|down|mute)|media_(?:play_pause|next|previous))";
 const chordOnly = new RegExp("^" + chordPattern + "$", "i");
 // Models and people spell the same keys many ways. Map every alias onto a
 // canonical chord the drivers and chordPattern already accept.
@@ -270,7 +270,13 @@ function local(input, language, platform = process.platform) {
   }
   if (text === "click") return { action: "click" };
   const record = /^record (\d+)(?: seconds?)?$/.exec(text);
-  if (record) return { action: "record", seconds: +record[1] };
+  // Clamp to the range validate() accepts, so a local command the
+  // person asked for never fails validation on its own number.
+  if (record)
+    return {
+      action: "record",
+      seconds: Math.min(15, Math.max(1, +record[1])),
+    };
   return quickCommand(input, language);
 }
 

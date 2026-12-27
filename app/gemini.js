@@ -28,7 +28,10 @@ const { googleLocationError } = require("./trouble");
 const { ProxiedSocket } = require("./proxy");
 
 const jpeg = "data:image/jpeg;base64,";
-const frameInterval = 150;
+// Background video only: about once a second while listening, faster
+// during a turn. A frame a request asks for is never held to this pace.
+const idleFrameInterval = 1000;
+const activeFrameInterval = 400;
 // Google can split a word as easily as it splits two words. Only restore
 // a space at a transcript boundary if the visible text for this same turn
 // agrees character for character. Never use it to interpret a command.
@@ -79,37 +82,56 @@ function ending(code, reason, model) {
 // One capture at a time. Skip unchanged background frames.
 // A tool result must never be paired with a frame taken before the action.
 class ScreenStream {
-  constructor(frame, send, error, displayVersion = () => 0) {
+  constructor(frame, send, error, displayVersion = () => 0, active) {
     this.frame = frame;
     this.displayVersion = displayVersion;
+    this.active = active || (() => false);
     this.send = send;
     this.error = error;
     this.lastSent = -Infinity;
     this.controller = new AbortController();
+  }
+  interval() {
+    return this.active() ? activeFrameInterval : idleFrameInterval;
+  }
+  // A turn starting should not wait out the listening pace.
+  reschedule() {
+    if (!this.continuous || this.reading || this.controller.signal.aborted)
+      return;
+    clearTimeout(this.timer);
+    const wait = Math.max(
+      0,
+      this.lastSent + this.interval() - performance.now(),
+    );
+    this.timer = setTimeout(
+      () => this.update(false, true).catch(this.error),
+      wait,
+    );
   }
   close() {
     clearTimeout(this.timer);
     this.controller.abort();
     this.previous = null;
   }
-  async update(inline = false) {
+  async update(inline = false, background = false) {
     const { signal } = this.controller;
     while (this.reading) await this.reading;
     if (signal.aborted) return;
     clearTimeout(this.timer);
-    this.reading = this.capture(signal, inline);
+    const started = performance.now();
+    this.reading = this.capture(signal, inline, background);
     try {
       return await this.reading;
     } finally {
       this.reading = null;
       if (!signal.aborted && this.continuous)
         this.timer = setTimeout(
-          () => this.update().catch(this.error),
-          frameInterval,
+          () => this.update(false, true).catch(this.error),
+          Math.max(0, this.interval() - (performance.now() - started)),
         );
     }
   }
-  async capture(signal, inline) {
+  async capture(signal, inline, background = false) {
     let frame = await this.frame(this.continuous);
     // Matching pixels on two screens don't make them the same target.
     const unchanged = () =>
@@ -123,15 +145,8 @@ class ScreenStream {
       this.version = this.displayVersion();
       return frame.slice(jpeg.length);
     }
-    if (signal.aborted || !frame || unchanged()) return;
-    const wait = this.lastSent + frameInterval - performance.now();
-    if (wait > 0) {
-      // A just-completed action may still have the same view. In that case
-      // we already returned above, without holding up the tool response.
-      await delay(Math.ceil(wait), null, { signal }).catch(() => {});
-      if (signal.aborted) return;
-      frame = await this.frame(this.continuous);
-    }
+    // Background pacing lives in the timer that scheduled this capture;
+    // a frame a request asks for is never held back here.
     if (signal.aborted || !frame || unchanged()) return;
     if (!frame.startsWith(jpeg))
       throw Error("Gemini Live needs a JPEG screen frame.");
@@ -277,7 +292,10 @@ class Gemini {
         } catch {
           return fail("Invalid Gemini Live message.");
         }
-        if (event.error) return fail(event.limit ? limitReached : stopped);
+        if (event.error) {
+          if (event.usage) this.reportUsage(event.usage);
+          return fail(event.limit ? limitReached : stopped);
+        }
         if (event.setup) return setup();
         if (event.ready && !this.ready) {
           clearTimeout(this.timeout);
@@ -289,6 +307,7 @@ class Gemini {
             (data) => this.send(this.wire.image(data)),
             (e) => fail(e.message),
             this.displayVersion,
+            () => !!this.turn,
           );
           if (this.streaming) this.startVideo();
           resolve();
@@ -328,6 +347,7 @@ class Gemini {
     }
   }
   begin() {
+    this.flushUsage();
     this.turn?.controller.abort();
     const turn = (this.turn = {
       rounds: 0,
@@ -336,6 +356,7 @@ class Gemini {
       controller: new AbortController(),
     });
     this.loud = 0;
+    this.screen?.reschedule();
     this.arm();
     this.prepare?.();
     this.status("Thinking…");
@@ -427,25 +448,81 @@ class Gemini {
   // delta since the last report, or tokens today and TPM inflate every
   // turn (193K TPM against a 65K limit was this bug).
   reportUsage(usage) {
-    if (!usage) return;
-    const fields = [
-      "promptTokenCount",
-      "candidatesTokenCount",
-      "totalTokenCount",
-    ];
+    if (!usage || typeof usage !== "object") return;
+    // Google reports promptTokenCount & friends; the router reports the
+    // OpenAI shape (input_tokens/output_tokens/total_tokens, or the chat
+    // prompt_tokens/completion_tokens). Normalize before delta math.
+    const valid = (value) =>
+      typeof value === "number" && Number.isFinite(value) && value >= 0
+        ? value
+        : undefined;
+    const pick = (...values) => {
+      for (const value of values) {
+        const number = valid(value);
+        if (number !== undefined) return number;
+      }
+      return undefined;
+    };
+    const current = {
+      promptTokenCount: pick(
+        usage.promptTokenCount,
+        usage.prompt_tokens,
+        usage.input_tokens,
+      ),
+      candidatesTokenCount: pick(
+        usage.candidatesTokenCount,
+        usage.completion_tokens,
+        usage.output_tokens,
+      ),
+      totalTokenCount: pick(usage.totalTokenCount, usage.total_tokens),
+    };
+    const fields = Object.keys(current);
     const prev = this.usageSeen || {};
     const delta = {};
     let grew = false;
     for (const f of fields) {
-      if (typeof usage[f] !== "number") continue;
-      const before = typeof prev[f] === "number" ? prev[f] : 0;
-      delta[f] = usage[f] >= before ? usage[f] - before : usage[f];
+      if (current[f] === undefined) continue;
+      const before = valid(prev[f]) ?? 0;
+      // A lower cumulative figure means a fresh session: all of it is new.
+      delta[f] = current[f] >= before ? current[f] - before : current[f];
       if (delta[f] > 0) grew = true;
     }
-    this.usageSeen = { ...prev };
+    // A field going backwards is a fresh session; stale fields from the
+    // old one must not become the baseline for partial reports.
+    const reset = fields.some(
+      (f) =>
+        current[f] !== undefined &&
+        valid(prev[f]) !== undefined &&
+        current[f] < prev[f],
+    );
+    this.usageSeen = reset ? {} : { ...prev };
     for (const f of fields)
-      if (typeof usage[f] === "number") this.usageSeen[f] = usage[f];
+      if (current[f] !== undefined) this.usageSeen[f] = current[f];
+    // Partial reports must not double count: when no total was reported
+    // but input and output are known, remember their sum as the total
+    // already counted, so a total arriving later only adds the rest.
+    if (current.totalTokenCount === undefined) {
+      const input = valid(this.usageSeen.promptTokenCount);
+      const output = valid(this.usageSeen.candidatesTokenCount);
+      if (input !== undefined && output !== undefined) {
+        const derived = input + output;
+        const before = reset ? 0 : (valid(prev.totalTokenCount) ?? 0);
+        if (derived > before) {
+          delta.totalTokenCount = derived - before;
+          grew = true;
+          this.usageSeen.totalTokenCount = derived;
+        }
+      }
+    }
     if (grew) this.onUsage?.(delta, this.keyId);
+  }
+  // Usage that arrived with a turn is reported when the turn ends, however
+  // it ends: done, a tool call, a barge-in, an interrupt or a failure.
+  flushUsage(turn = this.turn) {
+    if (!turn?.usage) return;
+    const usage = turn.usage;
+    turn.usage = null;
+    this.reportUsage(usage);
   }
   async receive(e) {
     if (e.resume) this.handle = e.resume.resumable ? e.resume.newHandle : null;
@@ -460,7 +537,11 @@ class Gemini {
       for (const chunk of e.audio) this.onAudio(chunk);
       if (this.turn) this.turn.spokeLive = true;
     }
-    if (e.usage && this.turn) this.turn.usage = e.usage;
+    // Usage with no turn (a late frame after the turn ended) still counts.
+    if (e.usage) {
+      if (this.turn) this.turn.usage = e.usage;
+      else this.reportUsage(e.usage);
+    }
     if (e.started) this.speaking = true;
     // The picture after a step can cut Google off in the middle of a sentence.
     // Nobody spoke then, and the answer to that picture is still to come.
@@ -518,13 +599,11 @@ class Gemini {
       this.deadline(turn);
     }
     if (e.calls?.length) {
-      if (turn.usage) this.reportUsage(turn.usage);
-      turn.usage = null;
+      this.flushUsage(turn);
       return this.execute(turn, e.calls);
     }
     if (e.done) {
-      if (turn.usage) this.reportUsage(turn.usage);
-      turn.usage = null;
+      this.flushUsage(turn);
       // Native NON_BLOCKING tools close the originating model turn before
       // generating a follow-up. The router folds the calls into response.done.
       if (turn.toolTurn) {
@@ -776,6 +855,7 @@ class Gemini {
   }
   barge() {
     if (!this.turn) return;
+    this.flushUsage();
     this.turn.controller.abort();
     this.turn = null;
     clearTimeout(this.timer);
@@ -783,6 +863,7 @@ class Gemini {
     this.done("Listening…");
   }
   interrupt() {
+    this.flushUsage();
     this.turn?.controller.abort();
     this.cancel();
     if (this.turn || this.speaking) {
@@ -794,7 +875,9 @@ class Gemini {
     }
   }
   disconnect({ keepDeadline = false } = {}) {
-    this.usageSeen = null;
+    // A resumed session continues the same cumulative usage figures, so
+    // the delta baseline survives while a resume handle is held.
+    if (!this.handle) this.usageSeen = null;
     clearTimeout(this.timeout);
     if (!keepDeadline) clearTimeout(this.timer);
     this.screen?.close();
@@ -808,14 +891,16 @@ class Gemini {
     this.finishConnect = null;
   }
   close() {
+    this.flushUsage();
     this.turn?.controller.abort();
     this.closed = true;
     this.turn = null;
-    this.disconnect();
     this.handle = null;
+    this.disconnect();
   }
   fail(message) {
     if (this.closed) return;
+    this.flushUsage();
     this.close();
     this.error(message);
   }

@@ -48,7 +48,10 @@ const emptyDay = () => ({
 
 // Record one finished provider request against one key. `usage` is the raw
 // provider object or null when the provider reported nothing.
-function recordUsage(state, { provider, keyId, model, usage, at }) {
+function recordUsage(
+  state,
+  { provider, keyId, model, usage, at, keepModelSince },
+) {
   const when = at ? new Date(at) : new Date();
   const next = structuredClone(state || {});
   next.days ??= {};
@@ -73,7 +76,9 @@ function recordUsage(state, { provider, keyId, model, usage, at }) {
   // Rolling TPM needs the time of each known total, not just day buckets.
   // Only a total the provider reported (or input + output) is recorded;
   // unknown usage adds no event, so TPM stays unknown instead of guessed.
-  const cutoff = when.getTime() - 864e5;
+  // TPM only needs the last minute; keep ten so a quiet spell still
+  // reads as a real 0. Day totals above are kept for a month.
+  const cutoff = when.getTime() - 600e3;
   next.usageEvents = (
     Array.isArray(next.usageEvents) ? next.usageEvents : []
   ).filter((event) => {
@@ -91,10 +96,14 @@ function recordUsage(state, { provider, keyId, model, usage, at }) {
   }
   if (next.usageEvents.length > 5000)
     next.usageEvents = next.usageEvents.slice(-5000);
-  next.modelSince ??= {};
-  const sinceKey = `${provider}:${model || ""}:${keyId}`;
-  if (next.modelSince.key !== sinceKey)
-    next.modelSince = { key: sinceKey, at: when.toISOString() };
+  // Side usage (text-to-speech on the same key) is not the model the
+  // person is working with; it must not reset "model since".
+  if (!keepModelSince) {
+    next.modelSince ??= {};
+    const sinceKey = `${provider}:${model || ""}:${keyId}`;
+    if (next.modelSince.key !== sinceKey)
+      next.modelSince = { key: sinceKey, at: when.toISOString() };
+  }
   return next;
 }
 
@@ -191,7 +200,8 @@ function tpmLimitFor(key, config, model) {
 
 // Left is only honest against a limit the person set. No limit, no number.
 function quotaLeft(limit, used) {
-  if (typeof limit !== "number" || !(limit > 0)) return null;
+  if (typeof limit !== "number" || !Number.isFinite(limit) || !(limit > 0))
+    return null;
   return Math.max(0, limit - used);
 }
 
@@ -199,8 +209,10 @@ function quotaLeft(limit, used) {
 function contextState(contextSize, lastInput) {
   if (
     typeof contextSize !== "number" ||
+    !Number.isFinite(contextSize) ||
     !(contextSize > 0) ||
     typeof lastInput !== "number" ||
+    !Number.isFinite(lastInput) ||
     lastInput < 0
   )
     return null;
@@ -221,7 +233,9 @@ function nextReadyKey(keys, activeId, exhausted = []) {
   const at = keys.findIndex((key) => key.id === activeId);
   for (let step = 1; step <= keys.length; step++) {
     const key = keys[(at + step) % keys.length];
-    if (key.id !== activeId && !exhausted.includes(key.id)) return key;
+    // A key whose own limit is used up (left === 0) is never next.
+    if (key.id !== activeId && key.left !== 0 && !exhausted.includes(key.id))
+      return key;
   }
   return null;
 }

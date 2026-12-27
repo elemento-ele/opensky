@@ -223,7 +223,7 @@ class ChatCompletions {
         // One attempt per saved key of this same service. A quota or
         // rate-limit refusal rotates to the next key when auto-switch is
         // on; the screenshot and messages are reused, nothing is re-acted.
-        let res;
+        let res, message, readError;
         while (true) {
           res = await this.request(endpoint, {
             method: "POST",
@@ -238,7 +238,42 @@ class ChatCompletions {
           }).catch((e) => {
             throw Error(this.failure(e));
           });
-          if (res.ok) break;
+          if (res.ok) {
+            try {
+              message = await this.read(
+                res,
+                requestSignal,
+                (partial) => {
+                  if (!turn.signal.aborted) this.status(partial);
+                },
+                label,
+              );
+            } catch (error) {
+              // A cut-off reply still gets its one correction round below.
+              if (error instanceof InvalidPlan) {
+                readError = error;
+                break;
+              }
+              // A quota refusal can also arrive inside the stream, after
+              // a 200. It rotates exactly like an HTTP 402/429.
+              if (!quotaStatus(error?.status) || turn.signal.aborted)
+                throw error;
+              this.onUsage?.(null, this.keyId);
+              const rotated = await this.rotateKey?.(error.status).catch(
+                () => null,
+              );
+              if (!rotated)
+                throw Error(
+                  error.status === 402
+                    ? label + " needs more credits."
+                    : label + " rate limit reached. Try again shortly.",
+                );
+              this.key = rotated.key;
+              this.keyId = rotated.keyId;
+              continue;
+            }
+            break;
+          }
           const status = res.status;
           res.body?.cancel().catch(() => {});
           // The request happened even though it was refused; count it
@@ -265,16 +300,9 @@ class ChatCompletions {
           this.key = rotated.key;
           this.keyId = rotated.keyId;
         }
-        let message, calls, answer, next;
+        let calls, answer, next;
         try {
-          message = await this.read(
-            res,
-            requestSignal,
-            (partial) => {
-              if (!turn.signal.aborted) this.status(partial);
-            },
-            label,
-          );
+          if (readError) throw readError;
           if (turn.signal.aborted) return;
           this.onUsage?.(message?.usage ?? null, this.keyId);
           if (!message) throw Error("No response from " + label + ".");

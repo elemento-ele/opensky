@@ -11,6 +11,7 @@ async function deepseekModels(key, request = fetch) {
   });
   if (!response.ok) throw Error("DeepSeek model list unavailable.");
   const { data } = await response.json();
+  if (!Array.isArray(data)) throw Error("DeepSeek model list unavailable.");
   return data
     .filter(
       (m) =>

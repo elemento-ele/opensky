@@ -118,7 +118,11 @@ function loadBar(options = {}) {
       set() {}
     },
     loudness: () => 0,
-    draw: (name) => element(name),
+    draw: (name) => {
+      options.draws?.push(name);
+      return element(name);
+    },
+    requestAnimationFrame: options.requestAnimationFrame,
     drawScreen: (_, video) => video.srcObject.name,
     h,
     btn: (kind, label, onclick) => h("button." + kind, { onclick }, label),
@@ -901,7 +905,7 @@ for (const action of ["cancel", "release", "reset", "replace", "mute"]) {
 for (const [label, options, prepare] of [
   ["quiet capture", { advance: 1 }],
   ["window capture", { surface: "window" }],
-  ["expired hint", {}, (h, t) => t.mock.timers.tick(1501)],
+  ["expired hint", {}, (h, t) => t.mock.timers.tick(2001)],
   [
     "missing callbacks",
     {},
@@ -1329,4 +1333,32 @@ test("pointing at the bar shows Settings without moving the microphone", async (
   get("prompt").value = "scroll down";
   get("prompt").oninput();
   assert.equal(bar.style.width, "352px");
+});
+
+test("refresh bursts coalesce to one trailing paint, icons redraw on change only", async () => {
+  const draws = [];
+  let frame;
+  const { get, ui } = loadBar({
+    draws,
+    requestAnimationFrame: (fn) => {
+      frame = fn;
+      return 1;
+    },
+  });
+  draws.length = 0;
+  await ui("busy", false);
+  assert.deepEqual(draws, ["gear"], "first paint draws the gear once");
+  // Two more refreshes inside the same frame: no paint, no icon redraw,
+  // even though the typed state flips and flips back.
+  get("prompt").value = "x";
+  await ui("busy", false);
+  get("prompt").value = "";
+  await ui("busy", false);
+  assert.deepEqual(draws, ["gear"]);
+  frame();
+  assert.deepEqual(draws, ["gear"], "trailing paint keeps the same icons");
+  // A real icon change still draws, on the leading paint.
+  get("prompt").value = "x";
+  await ui("busy", false);
+  assert.deepEqual(draws, ["gear", "send"]);
 });

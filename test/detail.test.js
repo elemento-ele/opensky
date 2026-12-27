@@ -40,7 +40,8 @@ test("the Linux compositor crops the native pixels inwards before resizing", () 
     { resize: { width: 1280 } },
     { width: 1280, height: 720, quality: 72 },
     { crop: { x: 2308, y: 543, width: 767, height: 323 } },
-    { width: 767, height: 323, quality: 92 },
+    { resize: { width: 1024 } },
+    { width: 1024, height: 431, quality: 92 },
   ]);
   assert.notEqual(shot.image, shot.frame);
   assert.deepEqual(shot.region, {

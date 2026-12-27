@@ -148,10 +148,16 @@ function wholeMessage(result) {
   if (result == null) return;
   if (!object(result) || result.error != null || result.type === "error")
     invalid();
+  // Provider-reported usage rides along for accounting even when there is
+  // no message to return; the caller removes it before history.
+  const usage =
+    result.usage && typeof result.usage === "object" ? result.usage : null;
+  const empty = () =>
+    usage ? { role: "assistant", content: null, usage } : undefined;
   const { choices } = result;
-  if (choices === undefined) return;
+  if (choices === undefined) return empty();
   if (!Array.isArray(choices) || choices.length > 1) invalid();
-  if (!choices.length) return;
+  if (!choices.length) return empty();
   const [choice] = choices;
   if (!object(choice)) invalid();
   const { message } = choice;
@@ -168,7 +174,7 @@ function wholeMessage(result) {
       !cut)
   )
     invalid();
-  if (message == null && !cut) return message;
+  if (message == null && !cut) return usage ? empty() : message;
   if (
     message?.error != null ||
     message?.refusal ||
@@ -178,11 +184,28 @@ function wholeMessage(result) {
   )
     invalid();
   if (cut) throw cutOffReply();
-  // Provider-reported usage rides along for accounting; the caller removes
-  // it before the message joins the history sent back to the provider.
-  if (result.usage && typeof result.usage === "object")
-    message.usage = result.usage;
+  if (usage) message.usage = usage;
   return message;
+}
+
+// An error inside the stream. Only its quota status is kept; the raw
+// error text can hold private details and never reaches the person.
+function streamError(chunk) {
+  const raw = chunk?.error;
+  const code = raw?.code ?? raw?.status ?? chunk?.code ?? chunk?.status;
+  const kind = [raw?.code, raw?.type, chunk?.code, chunk?.type]
+    .filter((value) => typeof value === "string")
+    .join(" ");
+  const status = [402, 429].includes(Number(code))
+    ? Number(code)
+    : /credit|payment|insufficient.*(?:fund|balance)/i.test(kind)
+      ? 402
+      : /rate.?limit|quota|exhausted/i.test(kind)
+        ? 429
+        : undefined;
+  const error = Error("The model stream failed.");
+  if (status) error.status = status;
+  return error;
 }
 
 async function readMessage(response, signal, onText, label = "the model") {
@@ -204,75 +227,114 @@ async function readMessage(response, signal, onText, label = "the model") {
   const calls = [];
   let usage;
   let generation;
-  for await (const chunk of events(response.body, signal)) {
-    signal?.throwIfAborted();
-    if (chunk?.error != null || chunk?.type === "error")
-      throw Error("The model stream failed.");
-    if (chunk?.usage && typeof chunk.usage === "object") usage = chunk.usage;
-    if (!Array.isArray(chunk?.choices)) invalid();
-    if (!chunk.choices.length) continue; // usage only
-    if (chunk.id != null) {
-      generation ??= chunk.id;
-      if (typeof chunk.id !== "string" || generation !== chunk.id) invalid();
-    }
-    const [choice] = chunk.choices;
-    if (
-      chunk.choices.length !== 1 ||
-      !object(choice) ||
-      choice.error != null ||
-      (choice.index !== undefined && choice.index !== 0)
-    )
-      invalid();
-    const delta = choice.delta ?? {};
-    if (
-      !object(delta) ||
-      choice.message != null ||
-      delta.error != null ||
-      delta.function_call != null ||
-      delta.refusal ||
-      (delta.role != null && delta.role !== "assistant")
-    )
-      invalid();
-
-    for (const key of ["content", "reasoning", "reasoning_content"]) {
-      if (delta[key] == null) continue;
-      if (typeof delta[key] !== "string") invalid();
-      message[key] = (message[key] ?? "") + delta[key];
-    }
-    if (delta.reasoning_details != null) {
-      if (!Array.isArray(delta.reasoning_details)) invalid();
-      message.reasoning_details ??= [];
-      for (const detail of delta.reasoning_details)
-        message.reasoning_details.push(detail);
-    }
-    if (delta.tool_calls != null) {
-      if (!Array.isArray(delta.tool_calls))
-        throw Error("Unsupported tool request.");
-      for (const part of delta.tool_calls) appendTool(calls, part);
-    }
-    if (delta.content) onText?.(message.content);
-    signal?.throwIfAborted();
-
-    // Even valid JSON may be followed by another tool, an error, or more
-    // arguments. Only an explicit, matching finish reason commits the choice.
-    if (choice.finish_reason == null) continue;
-    if (cutOff(choice.finish_reason)) throw cutOffReply();
-    if (calls.length) {
-      if (choice.finish_reason !== "tool_calls")
-        throw Error("Unsupported tool request.");
+  // Providers that report usage in the stream send it in a chunk after
+  // the finish chunk. A finished text reply drains briefly for that
+  // chunk; a tool reply still returns at once so the step is not delayed.
+  let finished = null;
+  let drainChunks = 0;
+  let drainExpired = false;
+  let drainTimer;
+  const drain = new AbortController();
+  const streamSignal = signal
+    ? AbortSignal.any([signal, drain.signal])
+    : drain.signal;
+  try {
+    for await (const chunk of events(response.body, streamSignal)) {
+      signal?.throwIfAborted();
+      if (finished) {
+        if (chunk?.usage && typeof chunk.usage === "object") {
+          usage = chunk.usage;
+          break;
+        }
+        if (++drainChunks > 5) break;
+        continue;
+      }
+      if (chunk?.error != null || chunk?.type === "error")
+        throw streamError(chunk);
+      if (chunk?.usage && typeof chunk.usage === "object") usage = chunk.usage;
+      if (!Array.isArray(chunk?.choices)) invalid();
+      if (!chunk.choices.length) continue; // usage only
+      if (chunk.id != null) {
+        generation ??= chunk.id;
+        if (typeof chunk.id !== "string" || generation !== chunk.id) invalid();
+      }
+      const [choice] = chunk.choices;
       if (
-        calls.some(
-          (call) =>
-            !call.id.trim() ||
-            !call.function.name.trim() ||
-            !readArguments(call),
-        )
+        chunk.choices.length !== 1 ||
+        !object(choice) ||
+        choice.error != null ||
+        (choice.index !== undefined && choice.index !== 0)
       )
-        throw wrongCall();
-      message.tool_calls = calls;
-    } else if (choice.finish_reason !== "stop") invalid();
-    if (usage) message.usage = usage;
-    return message;
+        invalid();
+      const delta = choice.delta ?? {};
+      if (
+        !object(delta) ||
+        choice.message != null ||
+        delta.error != null ||
+        delta.function_call != null ||
+        delta.refusal ||
+        (delta.role != null && delta.role !== "assistant")
+      )
+        invalid();
+
+      for (const key of ["content", "reasoning", "reasoning_content"]) {
+        if (delta[key] == null) continue;
+        if (typeof delta[key] !== "string") invalid();
+        message[key] = (message[key] ?? "") + delta[key];
+      }
+      if (delta.reasoning_details != null) {
+        if (!Array.isArray(delta.reasoning_details)) invalid();
+        message.reasoning_details ??= [];
+        for (const detail of delta.reasoning_details)
+          message.reasoning_details.push(detail);
+      }
+      if (delta.tool_calls != null) {
+        if (!Array.isArray(delta.tool_calls))
+          throw Error("Unsupported tool request.");
+        for (const part of delta.tool_calls) appendTool(calls, part);
+      }
+      if (delta.content) onText?.(message.content);
+      signal?.throwIfAborted();
+
+      // Even valid JSON may be followed by another tool, an error, or more
+      // arguments. Only an explicit, matching finish reason commits the choice.
+      if (choice.finish_reason == null) continue;
+      if (cutOff(choice.finish_reason)) throw cutOffReply();
+      if (calls.length) {
+        if (choice.finish_reason !== "tool_calls")
+          throw Error("Unsupported tool request.");
+        if (
+          calls.some(
+            (call) =>
+              !call.id.trim() ||
+              !call.function.name.trim() ||
+              !readArguments(call),
+          )
+        )
+          throw wrongCall();
+        message.tool_calls = calls;
+      } else if (choice.finish_reason !== "stop") invalid();
+      if (usage || calls.length) {
+        if (usage) message.usage = usage;
+        return message;
+      }
+      finished = message;
+      drainTimer = setTimeout(() => {
+        drainExpired = true;
+        drain.abort();
+      }, 250);
+      drainTimer.unref?.();
+    }
+  } catch (error) {
+    // The drain timer ending the stream is not a failure: the reply was
+    // already complete, only its usage chunk never came.
+    if (!finished || !drainExpired) throw error;
+  } finally {
+    clearTimeout(drainTimer);
+  }
+  if (finished) {
+    if (usage) finished.usage = usage;
+    return finished;
   }
   throw new IncompleteResponseError("The model response ended early.");
 }

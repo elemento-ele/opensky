@@ -14,7 +14,20 @@ const MAX_SPEAK_CHARS = 500;
 const SECRET_PATTERNS = [
   /\bsk-[A-Za-z0-9_-]{4,}/,
   /AIza[A-Za-z0-9_-]{4,}/,
-  /\b(?:password|otp|token|api[_ -]?key|secret)\b\s*(?:is|:|=)\s*\S+/i,
+  // Google's newer AQ. keys, and other providers' recognizable shapes.
+  /\bAQ\.[A-Za-z0-9_-]{4,}/,
+  /\bvck[_-][A-Za-z0-9_-]{4,}/,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{8,}/,
+  /\bgithub_pat_[A-Za-z0-9_]{8,}/,
+  /\bxox[baprs]-[A-Za-z0-9-]{8,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\b(?:password|passwd|pwd|otp|token|api[_ -]?key|secret)\b\s*(?:is|:|=)\s*\S+/i,
+  // A bare value after the word ("password hunter2", "token Xk9!mQ2").
+  // It must look like a value — a digit, a symbol, or mixed case — so
+  // plain mentions ("password wrong hai", "token khatam") stay speakable.
+  /\b(?:[Pp]assword|[Pp]asswd|[Pp]wd|[Tt]oken|[Aa]pi[_ -]?[Kk]ey|[Ss]ecret)\s+(?=\S*(?:\d|[^A-Za-z\s]|[a-z][A-Z]|[A-Z][a-z]*[A-Z]))\S{4,}/,
   /\botp\b[^0-9]{0,20}\d{4,8}\b/i,
   /\bbearer\s+[A-Za-z0-9._-]{8,}/i,
 ];
@@ -100,7 +113,11 @@ async function speakText(text, { key, model, fetchImpl, voice } = {}) {
     const parts = data?.candidates?.[0]?.content?.parts || [];
     const audio = parts
       .map((part) => part?.inlineData || part?.inline_data)
-      .find((inline) => inline?.data);
+      .find((inline) => {
+        if (!inline?.data) return false;
+        const mime = inline.mimeType || inline.mime_type;
+        return !mime || /^audio\//i.test(mime);
+      });
     if (!audio) return { ok: false, error: "Gemini voice returned no audio" };
     return {
       ok: true,
@@ -130,35 +147,80 @@ function speechChunks(text) {
   }
   return chunks.filter(Boolean);
 }
+// Short phrases ("Done.", "Working on it.") repeat all day. Cache their
+// audio per model and voice, bounded so it cannot grow without limit;
+// the least recently used phrase goes first.
+const PHRASE_CACHE_MAX = 50;
 const phraseCache = new Map();
-// Stream TTS: fetch chunks in parallel, emit in order as each is ready.
-// onChunk({pcmBase64, rate, first}) per chunk; resolves {ok, chunks,
-// firstAudioMs}. Failure of one chunk never blocks the rest or the task.
+function cacheGet(key) {
+  if (!phraseCache.has(key)) return undefined;
+  const value = phraseCache.get(key);
+  phraseCache.delete(key);
+  phraseCache.set(key, value);
+  return value;
+}
+function cacheSet(key, value) {
+  phraseCache.delete(key);
+  phraseCache.set(key, value);
+  while (phraseCache.size > PHRASE_CACHE_MAX)
+    phraseCache.delete(phraseCache.keys().next().value);
+}
+// Stream TTS: fetch chunks with bounded concurrency, emit in order as
+// each is ready. onChunk({pcmBase64, rate, first, usage}) per chunk;
+// resolves {ok, chunks, firstAudioMs, usage} where usage is the sum of
+// every chunk the provider actually synthesized (cached phrases report
+// none, because no request was made). Failure of one chunk never blocks
+// the rest or the task.
 async function speakStream(text, options = {}, onChunk = () => {}) {
   const started = Date.now();
   const chunks = speechChunks(text);
   if (!chunks.length) return { ok: false, error: "Text is not speakable" };
-  const jobs = chunks.map((chunk) => {
-    const cacheKey = chunk.toLowerCase();
-    if (phraseCache.has(cacheKey))
-      return Promise.resolve({
-        ok: true,
-        pcmBase64: phraseCache.get(cacheKey),
-        cached: true,
-      });
-    return speakText(chunk, options).then((result) => {
-      if (result?.ok && chunk.length <= 30)
-        phraseCache.set(cacheKey, result.pcmBase64);
-      return result;
-    });
+  const model = options.model || DEFAULT_TTS_MODEL;
+  const voice = options.voice || DEFAULT_VOICE;
+  const jobs = chunks.map(() => {
+    let resolve;
+    const promise = new Promise((done) => (resolve = done));
+    return { promise, resolve };
   });
+  let next = 0;
+  const launch = () => {
+    if (next >= chunks.length) return;
+    const index = next++;
+    const chunk = chunks[index];
+    const cacheKey = model + "\n" + voice + "\n" + chunk.toLowerCase();
+    const cached = cacheGet(cacheKey);
+    if (cached !== undefined) {
+      jobs[index].resolve({ ok: true, pcmBase64: cached, cached: true });
+      launch();
+      return;
+    }
+    speakText(chunk, options)
+      .then((result) => {
+        if (result?.ok && chunk.length <= 30)
+          cacheSet(cacheKey, result.pcmBase64);
+        jobs[index].resolve(result);
+      })
+      .catch(() => jobs[index].resolve(null))
+      .finally(launch);
+  };
+  for (let i = 0; i < Math.min(3, chunks.length); i++) launch();
   let firstAudioMs = null,
     ok = 0;
+  const usage = {};
+  let reported = false;
   for (const job of jobs) {
-    const result = await job.catch(() => null);
+    const result = await job.promise.catch(() => null);
     if (!result?.ok) continue;
     ok++;
     if (firstAudioMs === null) firstAudioMs = Date.now() - started;
+    if (result.usage && typeof result.usage === "object") {
+      for (const [field, value] of Object.entries(result.usage)) {
+        if (typeof value !== "number" || !Number.isFinite(value) || value < 0)
+          continue;
+        usage[field] = (usage[field] || 0) + value;
+        reported = true;
+      }
+    }
     onChunk({
       pcmBase64: result.pcmBase64,
       rate: 24000,
@@ -166,7 +228,12 @@ async function speakStream(text, options = {}, onChunk = () => {}) {
       usage: result.usage || null,
     });
   }
-  return { ok: ok > 0, chunks: ok, firstAudioMs };
+  return {
+    ok: ok > 0,
+    chunks: ok,
+    firstAudioMs,
+    usage: reported ? usage : null,
+  };
 }
 
 module.exports = {
@@ -177,4 +244,5 @@ module.exports = {
   speakText,
   speechChunks,
   speakStream,
+  PHRASE_CACHE_MAX,
 };

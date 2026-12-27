@@ -343,10 +343,8 @@ test("live video suppresses duplicate frames and keeps streaming while a tool ru
   );
   assert.deepEqual(answers, []);
   view = red;
-  // Force a sample while the tool is pending, respecting the frame limit.
-  const before = bot.screen.lastSent;
+  // A sample a request asks for is not held to the background pace.
   await bot.screen.update();
-  assert(performance.now() - before >= 120);
   assert.equal(videos().length, 2);
   assert.equal(videos()[1].realtimeInput.video.data, "cmVk");
   release("Applied");

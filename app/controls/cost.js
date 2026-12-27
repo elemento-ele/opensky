@@ -172,6 +172,12 @@ function submits(step, app) {
 }
 function key(step, app, platform) {
   const chord = step.text.toLowerCase();
+  if (
+    /^(?:volume_(?:up|down|mute)|media_(?:play_pause|next|previous))$/.test(
+      chord,
+    )
+  )
+    return null;
   if (chord === "enter" || chord === "space") return submits(step, app);
   if (chord === "shift+enter") return null;
   if (/\+enter$/.test(chord)) return "send";
@@ -199,6 +205,15 @@ function key(step, app, platform) {
     mail.test(app?.id)
   )
     return "send";
+  // Quit and close-tab/window can discard unsaved work: a hard stop
+  // ("delete"), so Turbo asks too. primary is Cmd on a Mac, Ctrl else.
+  if (
+    (key === "q" || key === "w") &&
+    (primary || ctrl) &&
+    !modifiers.includes("alt") &&
+    !modifiers.includes("meta")
+  )
+    return "delete";
   if (key === "v" && primary && modifiers.includes("alt")) return "move";
   // A pasted line break runs the command in front of it.
   if (
@@ -222,10 +237,12 @@ function cost(step, { item: target, app, platform = process.platform } = {}) {
   const { action } = step;
   if (action === "record") found.push("record");
   if (declared.includes(step.effect)) found.push(step.effect);
-  if (action === "click" || action === "double_click") {
+  if (action.includes("click") || action === "drag") {
+    // A right-click on Delete/Pay, or a drag onto/from one, is classified
+    // by that control's name just like a plain click.
     const kind = named(item?.name);
     if (kind) found.push(kind);
-    // Nothing on this computer or in the request says what this click does.
+    // Nothing on this computer or in the request says what this does.
     else if (!item && step.effect !== "none") found.push("unknown");
   }
   // A password, passcode, OTP or verification control is a hard stop,

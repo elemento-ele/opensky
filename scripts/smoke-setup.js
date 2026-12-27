@@ -219,15 +219,16 @@ module.exports = async function checkSetup({
     "practice instructions to reach the command input",
   );
   // Follow Tab across window boundaries. No desktop keystrokes are sent.
-  await ask(tab('$("gear")'));
+  await ask(tab("lastBarButton()"));
   await until(
     () => guide('document.activeElement === $("title")'),
     "the practice heading to receive focus",
   );
   await guide(tab('$("row").firstElementChild', true));
   await until(
-    () => ask('document.hasFocus() && document.activeElement === $("gear")'),
-    "focus to return to Settings",
+    () =>
+      ask("document.hasFocus() && document.activeElement === lastBarButton()"),
+    "focus to return to the bar end",
   );
   await ask(tab("input", true));
   await until(

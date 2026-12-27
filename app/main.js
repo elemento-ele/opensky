@@ -58,11 +58,7 @@ const {
 } = require("./languages");
 const { LocalCommands, folders, programs, validate } = require("./commands");
 const { saveFile } = require("./save-file");
-const {
-  windowsApps,
-  openWindowsApp,
-  openAnyWindowsApp,
-} = require("./windows-apps");
+const { windowsApps, openAnyWindowsApp } = require("./windows-apps");
 const { shouldSpeak, speakText, speakStream } = require("./gemini-voice");
 const { contextSizeFor, tpmLimitInfo } = require("./model-catalog");
 const {
@@ -71,6 +67,7 @@ const {
   failureNote,
   recoveryPrompt,
   strategyFor,
+  shouldResetRecovery,
 } = require("./recovery");
 const {
   goalPrompt,
@@ -374,14 +371,38 @@ let request,
   lastGoal = "",
   recoveries = 0,
   recoveryStartedAt = 0,
-  capabilityRetries = 0;
-function rememberRequest(text) {
-  const clean = String(text || "").replace(
-    /^Carry on with this request\.[^:]*:\s*/,
-    "",
-  );
-  if (clean && clean !== lastGoal)
+  capabilityRetries = 0,
+  recoveryTimer = null;
+// A pending recovery must never resurrect after Stop or new work:
+// it is bound to the epoch that scheduled it, and Stop/new work
+// clears the handle (cancel() and a manual rememberRequest).
+function clearRecoveryTimer() {
+  clearTimeout(recoveryTimer);
+  recoveryTimer = null;
+}
+function scheduleRecovery(text, attempt) {
+  clearRecoveryTimer();
+  const token = epoch;
+  recoveryTimer = setTimeout(() => {
+    recoveryTimer = null;
+    if (token === epoch && lastGoal === text)
+      run(recoveryPrompt(text, attempt));
+  }, 60);
+}
+function rememberRequest(text, { internal = false } = {}) {
+  const raw = String(text || "");
+  const recovery =
+    /^Carry on with this request\. Recovery strategy [^:]+: [\s\S]* Request: ([\s\S]+)$/.exec(
+      raw,
+    );
+  const clean = recovery
+    ? recovery[1]
+    : raw.replace(/^Carry on with this request\.[^:]*:\s*/, "");
+  // Manual re-ask resets the budget even for the same goal; an
+  // internal recovery retry of that goal spends it instead.
+  if (shouldResetRecovery({ clean, lastGoal, internal }))
     recoveries = capabilityRetries = recoveryStartedAt = 0;
+  if (!internal) clearRecoveryTimer();
   if (clean) lastGoal = clean;
   request = {
     text,
@@ -422,10 +443,7 @@ function problem(message) {
     // Non-blocking status only. No Paused/hint/OK card in Auto/Turbo.
     status(strategyFor(attempt).status);
     console.log("[recovery]", strategyFor(attempt).id, attempt + 1);
-    const text = lastGoal;
-    setTimeout(() => {
-      if (lastGoal === text) run(recoveryPrompt(text, attempt));
-    }, 60);
+    scheduleRecovery(lastGoal, attempt);
     return;
   }
   if (!pauseCardAllowed(reviewMode(), original))
@@ -964,7 +982,18 @@ function change(name, value) {
 
 // Token panel data. Only real, provider-reported usage and limits the
 // person set; anything else stays unknown instead of becoming a number.
-const exhaustedKeys = new Set();
+// Keys refused for quota, by slot:keyId, until when they may be tried
+// again: a rate limit (429) cools down for about a minute, out of
+// credits (402) stays out for the session. Activating a key by hand
+// clears its entry at once.
+const exhaustedKeys = new Map();
+function keyExhausted(slot, keyId) {
+  const until = exhaustedKeys.get(slot + ":" + keyId);
+  if (until === undefined) return false;
+  if (until > Date.now()) return true;
+  exhaustedKeys.delete(slot + ":" + keyId);
+  return false;
+}
 const knownContexts = new Map();
 function tokenPanel() {
   const connection = provider();
@@ -984,7 +1013,7 @@ function tokenPanel() {
       left,
       state: key.active
         ? "active"
-        : exhaustedKeys.has(slots[connection] + ":" + key.id) || left === 0
+        : keyExhausted(slots[connection], key.id) || left === 0
           ? "limit-over"
           : "ready",
     };
@@ -998,10 +1027,10 @@ function tokenPanel() {
   const context =
     last && last.provider === connection && last.model === model
       ? tokenUsage.contextState(
-          knownContexts.get(model) || contextSizeFor(model, config),
+          knownContexts.get(model) || contextSizeFor(model, config, connection),
           last.input,
         )
-      : tokenUsage.contextState(contextSizeFor(model, config), 0);
+      : tokenUsage.contextState(contextSizeFor(model, config, connection), 0);
   const active = keys.find((key) => key.active);
   const next = tokenUsage.nextReadyKey(
     keys,
@@ -1043,8 +1072,9 @@ function tokenPanel() {
     lastTask: taskTimer.last,
     geminiVoice: config.geminiVoice !== false,
     tpm: tpmState.tpm,
-    tpmLimit: tpmLimitInfo(active, config, model)?.limit ?? null,
-    tpmLimitSource: tpmLimitInfo(active, config, model)?.source ?? null,
+    tpmLimit: tpmLimitInfo(active, config, model, connection)?.limit ?? null,
+    tpmLimitSource:
+      tpmLimitInfo(active, config, model, connection)?.source ?? null,
     autoSwitch: config.autoSwitchKeys !== false,
     keys,
     today,
@@ -1062,6 +1092,18 @@ function tokenPanel() {
         ? keys.reduce((sum, key) => sum + key.left, 0)
         : null,
   };
+}
+// Usage arrives in bursts. The in-memory config is updated at once, so
+// totals and TPM stay exact, but the config file write and the settings
+// refresh are coalesced into one, shortly after the first of a burst.
+// Stop and quit flush it, so nothing recorded is lost on a clean exit.
+let usageSaveTimer = null;
+function flushUsageSave(refresh = true) {
+  if (!usageSaveTimer) return;
+  clearTimeout(usageSaveTimer);
+  usageSaveTimer = null;
+  write(config);
+  if (refresh) refreshSettings();
 }
 function recordUsage(usage, keyId) {
   const connection = provider();
@@ -1083,12 +1125,22 @@ function recordUsage(usage, keyId) {
       ...next,
       lastContext: { provider: connection, model, input: known.input },
     };
-  write({ ...config, tokenUsage: next });
-  refreshSettings();
+  config = { ...config, tokenUsage: next };
+  if (!usageSaveTimer) {
+    usageSaveTimer = setTimeout(() => flushUsageSave(), 1500);
+    usageSaveTimer.unref?.();
+  }
 }
 // Gemini voice: short status/reply speech. Failure is silent, text stays.
 let speaking = Promise.resolve();
 let liveSpokeAt = 0;
+// Bumped whenever speech is stopped, so queued or in-flight TTS from
+// before the stop never starts playing after it.
+let speakGeneration = 0;
+function stopSpeaking() {
+  speakGeneration++;
+  ui("speak-stop");
+}
 function speakStatus(text, exact = false) {
   const clean = typeof text === "string" ? text.trim() : "";
   if (!clean || (!exact && clean.length > 220)) return speaking;
@@ -1105,28 +1157,37 @@ function speakStatus(text, exact = false) {
   // would be the slow echo Miko heard.
   if (!exact && liveSpokeAt && Date.now() - liveSpokeAt < 15000)
     return speaking;
+  // Capture key, model and key id now, at enqueue: the queue may run
+  // after a rotation or a settings change, and the usage belongs to the
+  // key and model that actually spoke.
+  const model = config.geminiVoiceModel;
+  const keyId = keyMetadata(config, "gemini", providerEnv).find(
+    (entry) => entry.active,
+  )?.id;
+  const generation = speakGeneration;
   speaking = speaking
-    .then(() =>
-      speakStream(clean, { key, model: config.geminiVoiceModel }, (chunk) =>
-        ui("speak", { pcm: chunk.pcmBase64, rate: chunk.rate }),
-      ),
-    )
+    .then(() => {
+      if (generation !== speakGeneration) return null;
+      return speakStream(clean, { key, model }, (chunk) => {
+        if (generation === speakGeneration)
+          ui("speak", { pcm: chunk.pcmBase64, rate: chunk.rate });
+      });
+    })
     .then((result) => {
-      if (!result?.ok) return;
-      if (result.usage) {
-        const id = keyMetadata(config, "gemini", providerEnv).find(
-          (entry) => entry.active,
-        )?.id;
-        if (id)
-          write({
-            ...config,
-            tokenUsage: tokenUsage.recordUsage(config.tokenUsage, {
-              provider: slots.gemini,
-              keyId: id,
-              model: config.geminiVoiceModel || "gemini-tts",
-              usage: result.usage,
-            }),
-          });
+      if (!result?.ok || !result.usage || !keyId) return;
+      config = {
+        ...config,
+        tokenUsage: tokenUsage.recordUsage(config.tokenUsage, {
+          provider: slots.gemini,
+          keyId,
+          model: model || "gemini-tts",
+          usage: result.usage,
+          keepModelSince: true,
+        }),
+      };
+      if (!usageSaveTimer) {
+        usageSaveTimer = setTimeout(() => flushUsageSave(), 1500);
+        usageSaveTimer.unref?.();
       }
     })
     .catch(() => {});
@@ -1134,20 +1195,28 @@ function speakStatus(text, exact = false) {
 }
 // Rotate to the next saved key of the same service after a quota refusal.
 // Never another provider, never when auto-switch is off.
-function rotateKey() {
+function rotateKey(status) {
   if (config.autoSwitchKeys === false) return null;
   const connection = provider();
   if (!slots[connection]) return null;
-  const keys = keyMetadata(config, connection, providerEnv);
+  const slot = slots[connection];
+  const keys = keyMetadata(config, connection, providerEnv).map((key) => ({
+    ...key,
+    left: tokenUsage.quotaLeft(
+      key.limit,
+      tokenUsage.usedFor(config.tokenUsage, slot, key.id).total,
+    ),
+  }));
   const active = keys.find((key) => key.active);
   if (!active) return null;
-  exhaustedKeys.add(slots[connection] + ":" + active.id);
+  exhaustedKeys.set(
+    slot + ":" + active.id,
+    status === 402 ? Infinity : Date.now() + 60e3,
+  );
   const next = tokenUsage.nextReadyKey(
     keys,
     active.id,
-    keys
-      .filter((key) => exhaustedKeys.has(slots[connection] + ":" + key.id))
-      .map((key) => key.id),
+    keys.filter((key) => keyExhausted(slot, key.id)).map((key) => key.id),
   );
   if (!next || next.source !== "saved") return null;
   const model = modelSettings(config, providerEnv)[connection] || chosen;
@@ -1499,6 +1568,7 @@ handle("keys", async (action, data = {}) => {
   }
   if (action === "geminiVoice") {
     write({ ...config, geminiVoice: data.on === true });
+    if (data.on !== true) stopSpeaking();
     refreshSettings();
     return settings();
   }
@@ -1526,21 +1596,38 @@ handle("keys", async (action, data = {}) => {
         providerEnv,
       ),
     );
-    exhaustedKeys.clear();
+    // The added key becomes active by hand, so its cooldown is cleared;
+    // other keys keep theirs.
+    const added = keyMetadata(config, connection, providerEnv).find(
+      (key) => key.active,
+    );
+    if (added) exhaustedKeys.delete(slots[connection] + ":" + added.id);
     stop();
     refreshSettings();
     return settings();
   }
   if (action === "remove") {
+    const wasActive = keyMetadata(config, connection, providerEnv).some(
+      (key) => key.id === data.keyId && key.active,
+    );
     write(removeApiKey(config, connection, data.keyId));
-    exhaustedKeys.clear();
-    stop();
+    exhaustedKeys.delete(slots[connection] + ":" + data.keyId);
+    if (wasActive) stop();
     refreshSettings();
     return settings();
   }
   if (action === "activate") {
-    write(setActiveApiKey(config, connection, data.keyId, providerEnv));
-    stop();
+    // Activating by hand clears the key's cooldown. Pressing the key
+    // that is already active (including the env key) changes nothing
+    // and must not stop the session.
+    exhaustedKeys.delete(slots[connection] + ":" + data.keyId);
+    const already = keyMetadata(config, connection, providerEnv).some(
+      (key) => key.id === data.keyId && key.active,
+    );
+    if (!already) {
+      write(setActiveApiKey(config, connection, data.keyId, providerEnv));
+      stop();
+    }
     refreshSettings();
     return settings();
   }
@@ -2274,7 +2361,9 @@ async function followedStep(action, { hand, atApp }) {
   return false;
 }
 function cancel({ keepWarm = true } = {}) {
+  clearRecoveryTimer();
   clearThinkingBar();
+  stopSpeaking();
   browser.cancel();
   // Words can interrupt before we know the whole command.
   guard.reset(numbers.active, { keepWarm });
@@ -2286,6 +2375,7 @@ function cancel({ keepWarm = true } = {}) {
   if (!numbers.active) clearOverlay();
 }
 function stop(message = "") {
+  flushUsageSave();
   const blocked = message && guard.blocked && guard.reason;
   windowOnly.clear();
   candidate = undefined;
@@ -2354,8 +2444,7 @@ function finish(message, kind = "done") {
       busy = waiting = false;
       status(strategyFor(attempt).status);
       console.log("[recovery]", strategyFor(attempt).id, attempt + 1);
-      const text = lastGoal;
-      setTimeout(() => run(recoveryPrompt(text, attempt)), 60);
+      scheduleRecovery(lastGoal, attempt);
       return;
     }
     if (
@@ -2723,9 +2812,9 @@ async function openProgram(name) {
     await driver.launch(name);
     return;
   }
-  if (process.platform === "win32" && windowsApps.includes(name))
-    return openWindowsApp(name);
-  if (process.platform === "win32" && !programs[name]) {
+  // Known and listed apps alike fall back to searching installed apps
+  // when their fixed Windows target is missing or fails to launch.
+  const openAny = async () => {
     const opened = await openAnyWindowsApp(name, {
       learned: config.learnedApps || {},
       onLearn: (learnedName, resolved) => {
@@ -2738,28 +2827,40 @@ async function openProgram(name) {
         });
       },
     });
-    return opened?.exe || opened?.label;
-  }
+    // A known Store app hands off through Explorer; there is no
+    // executable to confirm in front, as before.
+    return opened?.source === "known" && opened?.kind === "store"
+      ? undefined
+      : opened?.exe || opened?.label;
+  };
+  if (process.platform === "win32" && windowsApps.includes(name))
+    return openAny();
+  if (process.platform === "win32" && !programs[name]) return openAny();
   const target = programs[name][mac ? 0 : 1];
   if (mac) {
     await promisify(execFile)("/usr/bin/open", ["-a", target]);
     return target + ".app";
   }
-  if (target.endsWith(".exe")) {
-    await new Promise((resolve, reject) => {
-      const child = require("node:child_process").spawn(target, [], {
-        detached: true,
-        stdio: "ignore",
+  try {
+    if (target.endsWith(".exe")) {
+      await new Promise((resolve, reject) => {
+        const child = require("node:child_process").spawn(target, [], {
+          detached: true,
+          stdio: "ignore",
+        });
+        child.once("error", reject);
+        child.once("spawn", () => {
+          child.unref();
+          resolve();
+        });
       });
-      child.once("error", reject);
-      child.once("spawn", () => {
-        child.unref();
-        resolve();
-      });
-    });
-    // calc.exe hands off to a packaged app with a different executable.
-    if (target !== "calc.exe") return target;
-  } else await shell.openExternal(target);
+      // calc.exe hands off to a packaged app with a different executable.
+      if (target !== "calc.exe") return target;
+    } else await shell.openExternal(target);
+  } catch (error) {
+    if (process.platform !== "win32") throw error;
+    return openAny();
+  }
 }
 function programInFront(expected) {
   const app = frontApp();
@@ -2890,7 +2991,7 @@ async function runBatch(steps, localOnly, resolveStep, checkCapture) {
     const hiding = hideThinkingBar();
     if (hiding) await hiding;
     if (token !== epoch || reviewing()) throw Error("Cancelled");
-    const progress = { index: 0, result: "" };
+    const progress = { index: 0, result: "", sent: false };
     try {
       return await execute(
         steps,
@@ -2904,7 +3005,14 @@ async function runBatch(steps, localOnly, resolveStep, checkCapture) {
       const ai = !localOnly && !resolveStep && checkCapture;
       const again = ai && token === epoch && !reviewing();
       const ran = steps.slice(0, progress.index);
-      const said = again && (await guard.lookAgain(error, ran));
+      const said =
+        again &&
+        (await guard.lookAgain(
+          error,
+          ran,
+          steps[progress.index],
+          progress.sent,
+        ));
       if (!said || token !== epoch) throw error;
       // What it learned about the steps before still counts.
       return [progress.result, said].filter(Boolean).join(" ");
@@ -3099,7 +3207,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
     return true;
   };
   for (const [index, step] of steps.entries()) {
-    Object.assign(progress, { index, result });
+    Object.assign(progress, { index, result, sent: false });
     await soundsClear(signal);
     away = background = physical = false;
     if (steering) watchPointer(last);
@@ -3208,14 +3316,19 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       await stays?.();
       checkCapture?.();
     };
+    // A drag this desktop cannot do fails honestly before review,
+    // approval or any pointer movement, never mid-dispatch.
+    if (a === "drag" && (driver.hypr || typeof driver.drag !== "function"))
+      throw Error("Drag is not available on this desktop yet.");
     // It arrives while the target is checked, and before any question.
-    const p =
+    const recomputePoint = () =>
       s.x != null && (a === "move" || pointerInput) && gridPoint(bounds, s);
-    const q =
+    let p = recomputePoint();
+    let q =
       a === "drag" && s.x2 != null
         ? gridPoint(bounds, { x: s.x2, y: s.y2 })
         : null;
-    const shown = ownPointer && p ? showPointer(s, p, bounds) : null;
+    let shown = ownPointer && p ? showPointer(s, p, bounds) : null;
     const before = localOnly
       ? {}
       : await guard.before(s, check, {
@@ -3223,7 +3336,22 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
           background,
         });
     if (token !== epoch) throw Error("Cancelled");
-    if (windowOnly.active && a === "click" && !before.pressed)
+    // guard.before may snap/correct the step to the real control
+    // (mutating s.x/s.y). The dispatch point must follow it, or the
+    // click lands on the stale pre-correction point.
+    const stalePoint = p;
+    p = recomputePoint();
+    q =
+      a === "drag" && s.x2 != null
+        ? gridPoint(bounds, { x: s.x2, y: s.y2 })
+        : null;
+    if (
+      p &&
+      ownPointer &&
+      (!stalePoint || p.x !== stalePoint.x || p.y !== stalePoint.y)
+    )
+      shown = showPointer(s, p, bounds);
+    if (windowOnly.active && (a === "click" || a === "drag") && !before.pressed)
       throw Error(unsupported);
     if (background && !before.pressed) throw Error(needsFocus);
     let arrived = false,
@@ -3267,6 +3395,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       const double = a === "double_click" ? 2 : 1;
       // Windows tells that a button went down, not how often.
       starts({ clicks: mac ? double : 1 });
+      progress.sent = true;
       await driver.click(place, a === "right_click" ? "right" : "left", double);
       hand.at = performance.now();
       // Look once, so the next press counts by itself.
@@ -3296,6 +3425,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       if (feedback) result = [result, feedback].filter(Boolean).join(" ");
     };
     if (before.pressed) {
+      progress.sent = true;
       returned = null;
       Object.assign(hand, before.hands);
       tapPointer();
@@ -3348,10 +3478,12 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       if (!localOnly) await check();
       signal.throwIfAborted();
       if (localOnly) {
+        progress.sent = true;
         await openLocal(s.text, signal);
         returned = null;
         continue;
       }
+      progress.sent = true;
       const expected = await openProgram(s.text);
       returned = null;
       if (expected) {
@@ -3400,6 +3532,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       const send = (place) => {
         checkCapture?.();
         checkDisplay();
+        progress.sent = true;
         if (a === "scroll") return driver.scroll(s.dy);
         if (a === "drag") return driver.drag(place, q);
         tapPointer();
@@ -3486,10 +3619,12 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       }
       if (a === "scroll") {
         await check();
+        progress.sent = true;
         await driver.scroll(s.dy);
       }
       if (a === "drag") {
         await check();
+        progress.sent = true;
         await driver.drag(
           compositor ? last : screen.dipToScreenPoint(last),
           compositor ? q : screen.dipToScreenPoint(q),
@@ -3508,6 +3643,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         globalShortcut.isRegistered("Escape");
       if (sendEscape) globalShortcut.unregister("Escape");
       try {
+        progress.sent = true;
         await driver.press(s.text, signal, target);
         // A text expander or a keyboard remapper looks at each key first and
         // passes it on a moment later. Until then, our shortcut would catch it
@@ -3517,6 +3653,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         if (sendEscape && token === epoch && (busy || voice)) watchEscape();
       }
     }
+    if (a === "type") progress.sent = true;
     if (a === "type" && driver.gnome && !(await driver.typable(s.text)))
       // Terminals paste from the selection, other apps from the clipboard.
       await paste(s.text, {
@@ -3705,7 +3842,7 @@ function connect() {
       liveSpokeAt = Date.now();
       ui("speak", { pcm: chunk.pcm, rate: chunk.rate || 24000 });
     },
-    rotateKey: async () => rotateKey(),
+    rotateKey: async (status) => rotateKey(status),
     prepare,
     tr: trace,
     provider: mode,
@@ -3850,7 +3987,8 @@ function connect() {
       return hide ?? showStop();
     },
     error: (message) => {
-      if (tokenUsage.quotaMessage(message)) rotateKey();
+      if (tokenUsage.quotaMessage(message))
+        rotateKey(/credit/i.test(message) ? 402 : 429);
       if (waiting || voice) return stop(message);
       // Nothing was asked of it. An answer stays, and the next request
       // connects again.
@@ -4642,6 +4780,7 @@ function windowFor(file, options) {
   return win;
 }
 function cleanup() {
+  flushUsageSave(false);
   clearThinkingBar();
   visibility?.cancelFocus?.();
   browser.close();

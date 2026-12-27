@@ -104,7 +104,7 @@ function availableKey(config, env = process.env) {
     "vercel",
     "deepseek",
     "trustedrouter",
-  ].find((id) => env[variables[id]] || config[slots[id]]);
+  ].find((id) => env[variables[id]] || savedKeys(config, slots[id]).length);
 }
 function modelSettings(config, env = process.env) {
   return {
@@ -308,12 +308,43 @@ function addApiKey(
     (entry) => decryptKey(id, config, storage, entry.secret) === value,
   );
   let entry = existing;
+  // Key ids are never reused: usage is recorded against them, so a new key
+  // taking a removed key's id would inherit that key's token counts. The
+  // sequence only moves forward and survives removing every key.
+  const highest = list.reduce((max, item) => {
+    const number = /^key-(\d+)$/.exec(item.id || "")?.[1];
+    return Math.max(max, number ? Number(number) : 0);
+  }, 0);
+  // Keys removed before the sequence existed still have usage recorded
+  // against their ids; never hand one of those ids to a new key either.
+  let recorded = 0;
+  const seenId = (provider, keyId) => {
+    if (provider !== slot) return;
+    const number = /^key-(\d+)$/.exec(keyId || "")?.[1];
+    if (number) recorded = Math.max(recorded, Number(number));
+  };
+  for (const day of Object.values(config.tokenUsage?.days || {}))
+    for (const bucket of Object.keys(day || {})) {
+      const at = bucket.lastIndexOf(":");
+      if (at > 0) seenId(bucket.slice(0, at), bucket.slice(at + 1));
+    }
+  for (const event of config.tokenUsage?.usageEvents || [])
+    seenId(event?.provider, event?.keyId);
+  for (const entry of config.tokenUsage?.switches || []) {
+    seenId(entry?.provider, entry?.from);
+    seenId(entry?.provider, entry?.to);
+  }
+  const savedSeq = config.apiKeySeq?.[slot];
+  let seq = Math.max(
+    highest,
+    recorded,
+    Number.isInteger(savedSeq) && savedSeq > 0 ? savedSeq : 0,
+  );
   if (!entry) {
-    let number = list.length + 1;
-    while (list.some((item) => item.id === "key-" + number)) number++;
+    seq += 1;
     entry = {
-      id: "key-" + number,
-      name: cleanName(name, "Key " + number),
+      id: "key-" + seq,
+      name: cleanName(name, "Key " + seq),
       secret: encryptKey(id, config, storage, value),
       limit: cleanLimit(limit),
       tpmLimit: null,
@@ -327,6 +358,7 @@ function addApiKey(
     ...config,
     apiKeys: { ...config.apiKeys, [slot]: list },
     activeKeys: { ...config.activeKeys, [slot]: entry.id },
+    apiKeySeq: { ...config.apiKeySeq, [slot]: seq },
   };
   // A key somebody entered wins over one set on the computer.
   if (env[variables[id]] && !next.enteredKeys?.includes(slot))
@@ -347,11 +379,19 @@ function updateApiKey(config, id, keyId, patch = {}) {
 function removeApiKey(config, id, keyId) {
   if (!Object.hasOwn(slots, id)) throw Error("Unknown connection.");
   const slot = slots[id];
-  const list = savedKeys(config, slot).filter((entry) => entry.id !== keyId);
+  const before = savedKeys(config, slot);
+  if (!before.some((entry) => entry.id === keyId))
+    throw Error("That key is no longer saved.");
+  const list = before.filter((entry) => entry.id !== keyId);
+  // Only losing the active key moves activation, to the first key left.
+  const active =
+    activeKeyId(config, slot) === keyId
+      ? list[0]?.id || null
+      : activeKeyId(config, slot);
   let next = {
     ...config,
     apiKeys: { ...config.apiKeys, [slot]: list },
-    activeKeys: { ...config.activeKeys, [slot]: list[0]?.id || null },
+    activeKeys: { ...config.activeKeys, [slot]: active },
   };
   if (!list.length) next = forgetKey(next, slot);
   return next;
@@ -359,8 +399,25 @@ function removeApiKey(config, id, keyId) {
 function setActiveApiKey(config, id, keyId, env = process.env) {
   if (!Object.hasOwn(slots, id)) throw Error("Unknown connection.");
   const slot = slots[id];
+  if (keyId === "env") {
+    // The bar lists the env key only while it is the active one, so
+    // pressing it is a no-op, never an error. If a saved key was entered
+    // over it, activating hands back to the env key.
+    if (activeVariable(id, config, env)) return config;
+    if (!env[variables[id]]) throw Error("That key is no longer saved.");
+    const enteredKeys = (config.enteredKeys ?? []).filter(
+      (name) => name !== slot,
+    );
+    const next = { ...config };
+    if (enteredKeys.length) next.enteredKeys = enteredKeys;
+    else delete next.enteredKeys;
+    return next;
+  }
   if (!savedKeys(config, slot).some((entry) => entry.id === keyId))
     throw Error("That key is no longer saved.");
+  // Already the active key (and no env key is overriding it): no-op.
+  if (activeKeyId(config, slot) === keyId && !activeVariable(id, config, env))
+    return config;
   const next = {
     ...config,
     activeKeys: { ...config.activeKeys, [slot]: keyId },
@@ -482,6 +539,7 @@ function hasCapability(list, name) {
   return Array.isArray(list) && list.includes(name);
 }
 function routerModels(data) {
+  if (!Array.isArray(data)) return [];
   return data
     .filter(
       (m) =>
@@ -493,7 +551,9 @@ function routerModels(data) {
     .map((m) => ({
       id: m.id,
       audio: m.architecture.input_modalities.includes("audio"),
-      ...(typeof m.context_length === "number" && m.context_length > 0
+      ...(typeof m.context_length === "number" &&
+      Number.isFinite(m.context_length) &&
+      m.context_length > 0
         ? { context: m.context_length }
         : {}),
     }))

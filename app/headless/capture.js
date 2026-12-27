@@ -54,9 +54,9 @@ const jpeg = (buffer) =>
 const png = (buffer) =>
   "data:image/png;base64," + Buffer.from(buffer).toString("base64");
 
-// Same scaling as bar.js media(): longest side at most 1440 px.
+// Same scaling as bar.js media(): longest side at most 1280 px, JPEG quality 72.
 function fit(width, height) {
-  const scale = Math.min(1, 1440 / Math.max(width, height));
+  const scale = Math.min(1, 1280 / Math.max(width, height));
   return {
     width: Math.max(1, Math.round(width * scale)),
     height: Math.max(1, Math.round(height * scale)),
@@ -140,14 +140,14 @@ function x11(exec, env) {
     async frame(signal) {
       const b = await bounds();
       const size = fit(b.width, b.height);
-      // mjpeg q:v 5 is close to JPEG quality 78 in size and detail.
+      // mjpeg q:v 6 is close to JPEG quality 72 in size and detail.
       return jpeg(
         await guard(exec, signal)("ffmpeg", [
           ...grab(b),
           "-vf",
           "scale=" + size.width + ":" + size.height,
           "-q:v",
-          "5",
+          "6",
           "-f",
           "mjpeg",
           "-",
@@ -194,7 +194,7 @@ function hyprland(exec, env) {
     },
     async frame(signal) {
       const m = await driver.monitor();
-      const scale = Math.min(1, 1440 / Math.max(m.width, m.height));
+      const scale = Math.min(1, 1280 / Math.max(m.width, m.height));
       return jpeg(
         await guard(exec, signal)("grim", [
           "-o",
@@ -204,7 +204,7 @@ function hyprland(exec, env) {
           "-t",
           "jpeg",
           "-q",
-          "78",
+          "72",
           "-",
         ]),
       );
@@ -301,14 +301,14 @@ function mac(exec, cg) {
           file("s.png"),
         ]);
         const { width, height } = pngSize(await fs.readFile(file("s.png")));
-        const resize = Math.max(width, height) > 1440 ? ["-Z", "1440"] : [];
+        const resize = Math.max(width, height) > 1280 ? ["-Z", "1280"] : [];
         await guard(exec, signal)("/usr/bin/sips", [
           "-s",
           "format",
           "jpeg",
           "-s",
           "formatOptions",
-          "78",
+          "72",
           ...resize,
           file("s.png"),
           "--out",
@@ -383,7 +383,7 @@ $b.Save($o,[System.Drawing.Imaging.ImageFormat]::Png)
     `$b=New-Object System.Drawing.Bitmap($s.Width,$s.Height)
 $g=[System.Drawing.Graphics]::FromImage($b)
 $g.CopyFromScreen($s.X,$s.Y,0,0,$b.Size)
-$k=[math]::Min(1,1440/[math]::Max($s.Width,$s.Height))
+$k=[math]::Min(1,1280/[math]::Max($s.Width,$s.Height))
 $w=[math]::Max(1,[math]::Round($s.Width*$k))
 $h=[math]::Max(1,[math]::Round($s.Height*$k))
 $t=New-Object System.Drawing.Bitmap($w,$h)
@@ -392,7 +392,7 @@ $q.InterpolationMode='HighQualityBilinear'
 $q.DrawImage($b,0,0,$w,$h)
 $c=[System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders()|Where-Object{$_.MimeType -eq 'image/jpeg'}
 $p=New-Object System.Drawing.Imaging.EncoderParameters(1)
-$p.Param[0]=New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality,[long]78)
+$p.Param[0]=New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality,[long]72)
 $t.Save($o,$c,$p)
 [Convert]::ToBase64String($o.ToArray())`
   );

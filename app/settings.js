@@ -1009,7 +1009,7 @@ function go(next) {
   page = next;
   draw1(title, back, pages[next]());
   // Fit the page with or without the command bar before scrollTop is clamped.
-  refresh();
+  refresh(true);
   const opener = settings.querySelector(`[data-page="${from}"]`);
   if (opener) {
     opener.focus({ preventScroll: true });

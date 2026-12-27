@@ -16,24 +16,35 @@ const CATALOG = {
   "gemini-4-hydrogen": { context: 1048576, tpmFree: null, tpmPaid: null },
 };
 
-function catalogFor(model) {
-  return CATALOG[String(model || "").trim()] || null;
+const positive = (v) =>
+  typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+// Catalog entries are provider-specific: "google/…" models are served by
+// OpenRouter, the bare Gemini names by Google directly. With a provider
+// given, an entry for the other route does not apply; without one, the
+// old any-route lookup stays for callers that do not know it.
+function catalogFor(model, provider) {
+  const name = String(model || "").trim();
+  const entry = CATALOG[name];
+  if (!entry || !provider) return entry || null;
+  const routed = name.startsWith("google/");
+  const viaRouter = ["routerlive", "openrouter"].includes(provider);
+  const direct = ["gemini", "google"].includes(provider);
+  if ((routed && !viaRouter) || (!routed && !direct)) return null;
+  return entry;
 }
-function contextSizeFor(model, config) {
-  const set = config?.contextSizes?.[model];
-  if (typeof set === "number" && set > 0) return set;
-  return catalogFor(model)?.context ?? null;
+function contextSizeFor(model, config, provider) {
+  const set = positive(config?.contextSizes?.[model]);
+  if (set) return set;
+  return positive(catalogFor(model, provider)?.context);
 }
 // { limit, source: "yours" | "free tier" | "paid tier" } or null.
-function tpmLimitInfo(key, config, model) {
-  const positive = (v) =>
-    typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+function tpmLimitInfo(key, config, model, provider) {
   const own = positive(key?.tpmLimit) ?? positive(config?.tpmLimits?.[model]);
   if (own) return { limit: own, source: "yours" };
-  const entry = catalogFor(model);
+  const entry = catalogFor(model, provider);
   if (!entry) return null;
   const paid = config?.geminiTier === "paid";
-  const limit = paid ? entry.tpmPaid : entry.tpmFree;
+  const limit = positive(paid ? entry.tpmPaid : entry.tpmFree);
   return limit ? { limit, source: paid ? "paid tier" : "free tier" } : null;
 }
 module.exports = { CATALOG, catalogFor, contextSizeFor, tpmLimitInfo };

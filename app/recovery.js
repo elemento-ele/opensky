@@ -9,7 +9,12 @@
 const { modeName } = require("./permission-mode");
 
 const RECOVERABLE =
-  /paused|target changed|screen (keeps )?changing|waiting for a new screen|click the window|display changed|pointer moved off target|no visible effect|no current screen|confirm this button|duplicate|taking a while|ask to continue|repeated action|stale/i;
+  /paused|target changed|screen (keeps )?changing|waiting for a new screen|click the window|display changed|pointer moved off target|no current screen|duplicate|taking a while|ask to continue|stale/i;
+// An action that may already have been sent must never be repeated by
+// recovery: it could pay, send or delete twice. These end the request
+// (a non-blocking note in Auto/Turbo), they do not retry.
+const UNCONFIRMED =
+  /couldn[’']?t confirm|could not confirm|did not confirm|no second click|repeated|no visible effect/i;
 const NEVER =
   /you took control|you took over|cancelled|another action is pending|password|credential/i;
 // Time-based budget: keep trying different routes for at least this
@@ -53,9 +58,19 @@ const STRATEGIES = [
 const strategyFor = (attempt = 0) =>
   STRATEGIES[Math.abs(attempt) % STRATEGIES.length];
 
+function isUnconfirmedPause(message) {
+  return UNCONFIRMED.test(String(message?.message || message || ""));
+}
 function isRecoverablePause(message) {
   const text = String(message?.message || message || "");
-  return RECOVERABLE.test(text) && !NEVER.test(text);
+  return RECOVERABLE.test(text) && !NEVER.test(text) && !UNCONFIRMED.test(text);
+}
+// A manual re-ask resets the recovery budget, even for the same goal.
+// An internal recovery retry of that goal must not: it is the budget
+// being spent. A different goal always starts a fresh budget.
+function shouldResetRecovery({ clean, lastGoal, internal } = {}) {
+  if (!clean) return false;
+  return !internal || clean !== lastGoal;
 }
 function shouldAutoRecover(reviewMode, message, attempts = 0, elapsedMs = 0) {
   return (
@@ -70,18 +85,26 @@ function shouldAutoRecover(reviewMode, message, attempts = 0, elapsedMs = 0) {
 // or ends as a non-blocking bar note — never a card.
 function pauseCardAllowed(reviewMode, message) {
   if (modeName(reviewMode) === "ask") return true;
-  return !isRecoverablePause(message);
+  // Unconfirmed actions do not recover, but Auto/Turbo still get no
+  // blocking Paused card for them: a non-blocking note instead.
+  return !isRecoverablePause(message) && !isUnconfirmedPause(message);
 }
 const stuckQuestion =
   "The screen keeps changing and I could not finish after several tries. What should I click or read next?";
 // Non-blocking end note after every strategy is exhausted.
 const failureNote = (message) =>
-  "Could not finish: the screen kept changing and every route was tried (" +
-  STRATEGIES.map((s) => s.id).join(", ") +
-  "). Last blocker: " +
-  String(message?.message || message || "screen kept changing")
-    .replace(/^Paused · /, "")
-    .slice(0, 160);
+  isUnconfirmedPause(message)
+    ? "Could not confirm the last action, so it was not repeated. " +
+      "Check the screen before asking again. Last blocker: " +
+      String(message?.message || message)
+        .replace(/^Paused · /, "")
+        .slice(0, 160)
+    : "Could not finish: the screen kept changing and every route was tried (" +
+      STRATEGIES.map((s) => s.id).join(", ") +
+      "). Last blocker: " +
+      String(message?.message || message || "screen kept changing")
+        .replace(/^Paused · /, "")
+        .slice(0, 160);
 function recoveryPrompt(goal, attempt = 0) {
   const strategy = strategyFor(attempt);
   return (
@@ -128,6 +151,8 @@ const isSettled = (a, b, options) =>
 
 module.exports = {
   isRecoverablePause,
+  isUnconfirmedPause,
+  shouldResetRecovery,
   shouldAutoRecover,
   pauseCardAllowed,
   stuckQuestion,

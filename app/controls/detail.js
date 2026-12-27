@@ -2,9 +2,11 @@ const { validRegion } = require("../zoom");
 const { detailRect } = require("../screen-sample");
 const changed = "Paused · The target changed. Ask again.";
 
-function jpeg(img, quality = 72, edge = 1280) {
+function jpeg(img, quality = 72, edge = 1280, upscale = false) {
   const { width, height } = img.getSize();
-  if (Math.max(width, height) > edge)
+  if (
+    upscale ? Math.max(width, height) !== edge : Math.max(width, height) > edge
+  )
     img = img.resize(width >= height ? { width: edge } : { height: edge });
   return "data:image/jpeg;base64," + img.toJPEG(quality).toString("base64");
 }
@@ -12,7 +14,12 @@ function jpeg(img, quality = 72, edge = 1280) {
 function compositorDetail(img, box) {
   const { width, height } = img.getSize();
   const { rect, region } = detailRect(width, height, box);
-  return { frame: jpeg(img), image: jpeg(img.crop(rect), 92), region };
+  // The close-up goes to a 1024px long edge, up as well as down.
+  return {
+    frame: jpeg(img),
+    image: jpeg(img.crop(rect), 92, 1024, true),
+    region,
+  };
 }
 
 function displayKey({ id, scaleFactor, rotation, bounds }) {

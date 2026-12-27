@@ -17,9 +17,9 @@ function fake(reply) {
   return { calls, exec };
 }
 
-test("scale the longest side to 1440 and keep crops inside the screen", () => {
-  assert.deepEqual(fit(2560, 1600), { width: 1440, height: 900 });
-  assert.deepEqual(fit(1080, 1920), { width: 810, height: 1440 });
+test("scale the longest side to 1280 and keep crops inside the screen", () => {
+  assert.deepEqual(fit(2560, 1600), { width: 1280, height: 800 });
+  assert.deepEqual(fit(1080, 1920), { width: 720, height: 1280 });
   assert.deepEqual(fit(1280, 800), { width: 1280, height: 800 });
   assert.deepEqual(region({ x: 500, y: 250, w: 500, h: 500 }, 1280, 800), {
     x: 640,
@@ -63,7 +63,7 @@ test("X11 reads geometry and pointer with xdotool and grabs with ffmpeg", async 
     frame.slice(frame.indexOf("-video_size"), frame.indexOf("-video_size") + 4),
     ["-video_size", "2560x1600", "-i", ":1+0,0"],
   );
-  assert.ok(frame.includes("scale=1440:900"));
+  assert.ok(frame.includes("scale=1280:800"));
   assert.deepEqual(frame.slice(-3), ["-f", "mjpeg", "-"]);
   assert.equal(
     await screen.crop({ x: 500, y: 500, w: 250, h: 100 }),
@@ -127,11 +127,11 @@ test("Hyprland reuses the driver geometry and scales grim output", async () => {
     "-o",
     "DP-2",
     "-s",
-    "0.5625",
+    "0.5",
     "-t",
     "jpeg",
     "-q",
-    "78",
+    "72",
     "-",
   ]);
   assert.equal(
@@ -204,10 +204,10 @@ test("macOS uses CoreGraphics points and resizes with sips only when needed", as
     "jpeg",
     "-s",
     "formatOptions",
-    "78",
+    "72",
     "-Z",
   ]);
-  assert.equal(sips[8], "1440");
+  assert.equal(sips[8], "1280");
   assert.ok(!fs.existsSync(shot[5]), "temporary files are removed");
 
   const small = macExec(1280, 800);
@@ -249,8 +249,8 @@ test("Windows captures through one PowerShell call in physical pixels", async ()
     "-Command",
   ]);
   assert.match(args[3], /SetProcessDPIAware\(\)/);
-  assert.match(args[3], /Quality,\[long\]78/);
-  assert.match(args[3], /1440/);
+  assert.match(args[3], /Quality,\[long\]72/);
+  assert.match(args[3], /1280/);
 
   assert.equal(
     await screen.crop({ x: 12.5, y: 0, w: 500, h: 250 }),

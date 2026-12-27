@@ -62,16 +62,38 @@ class Wave {
     this.canvas = canvas;
     this.level = this.target = 0;
     this.still = matchMedia("(prefers-reduced-motion: reduce)");
+    this.lastDraw = -Infinity;
+    this.staticKey = "";
   }
   set(level) {
     this.target = Math.max(0, Math.min(1, level));
   }
   start() {
     if (this.frame) return;
+    // Reduced motion: one still shape, no redraw loop.
+    if (this.still.matches) {
+      const key = this.canvas.clientWidth + "x" + this.canvas.clientHeight;
+      if (key !== this.staticKey && !this.canvas.hidden) {
+        this.staticKey = key;
+        drawWave(this.canvas, this.level, 0);
+      }
+      return;
+    }
     const step = (time) => {
-      this.level += (this.target - this.level) * 0.22;
-      drawWave(this.canvas, this.level, this.still.matches ? 0 : time);
       this.frame = requestAnimationFrame(step);
+      // At most 30fps, and nothing while hidden.
+      if (time - this.lastDraw < 1000 / 30) return;
+      if (
+        this.canvas.hidden ||
+        (typeof document !== "undefined" && document.hidden)
+      )
+        return;
+      const elapsed = Math.min(100, time - this.lastDraw);
+      this.lastDraw = time;
+      // Same smoothing pace as the old 60fps step, scaled by elapsed time.
+      this.level +=
+        (this.target - this.level) * (1 - 0.78 ** (elapsed / (1000 / 60)));
+      drawWave(this.canvas, this.level, time);
     };
     this.frame = requestAnimationFrame(step);
   }
@@ -79,6 +101,8 @@ class Wave {
     cancelAnimationFrame(this.frame);
     this.frame = null;
     this.level = this.target = 0;
+    this.lastDraw = -Infinity;
+    this.staticKey = "";
   }
 }
 // A view can start between samples of a larger buffer. Only its own complete
@@ -99,4 +123,4 @@ function loudness(bytes) {
   return measureAudio(bytes).level;
 }
 if (typeof module !== "undefined")
-  module.exports = { loudness, measureAudio, ridge };
+  module.exports = { loudness, measureAudio, ridge, Wave };

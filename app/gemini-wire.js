@@ -96,6 +96,7 @@ function google(key, model, preferences, tool = baseTool) {
       return finished ? [results] : [results, turn(nextStep, data)];
     },
     read(e) {
+      if (!e || typeof e !== "object") return failure(null);
       const content = e.serverContent;
       const parts = content?.modelTurn?.parts;
       return {
@@ -117,7 +118,13 @@ function google(key, model, preferences, tool = baseTool) {
         audio: Array.isArray(parts)
           ? parts
               .map((part) => part?.inlineData || part?.inline_data)
-              .filter((inline) => inline?.data)
+              // Only audio parts are speech; an image or file part must
+              // never be played as PCM.
+              .filter(
+                (inline) =>
+                  inline?.data &&
+                  /^audio\//i.test(inline.mimeType || inline.mime_type || ""),
+              )
               .map((inline) => ({
                 pcm: inline.data,
                 rate:
@@ -191,6 +198,7 @@ function router(key, model, preferences, tool = baseTool) {
       ...(finished ? [] : [respond]),
     ],
     read(e) {
+      if (!e || typeof e !== "object") return failure(null);
       switch (e.type) {
         case "session.created":
           return { setup: true };
@@ -201,27 +209,50 @@ function router(key, model, preferences, tool = baseTool) {
         case "input_audio_buffer.speech_stopped":
           return { spoken: true };
         case "conversation.item.input_audio_transcription.completed":
-          return { spoken: !!e.transcript?.trim(), transcript: e.transcript };
+          return {
+            spoken: typeof e.transcript === "string" && !!e.transcript.trim(),
+            transcript:
+              typeof e.transcript === "string" ? e.transcript : undefined,
+          };
         case "response.output_audio.delta":
-          return { audio: e.delta ? [{ pcm: e.delta, rate: 24000 }] : [] };
+          return {
+            audio:
+              typeof e.delta === "string" && e.delta
+                ? [{ pcm: e.delta, rate: 24000 }]
+                : [],
+          };
         case "response.output_audio_transcript.delta":
         case "response.output_text.delta":
-          return { delta: e.delta };
+          return { delta: typeof e.delta === "string" ? e.delta : undefined };
         case "response.done": {
-          if (e.response.status === "cancelled") return { interrupted: true };
-          if (e.response.status !== "completed")
-            return failure(e.response.status_details?.error);
-          const calls = e.response.output?.filter(
-            (i) => i.type === "function_call",
-          );
-          if (!calls?.length) return { done: true, usage: e.response.usage };
+          const response = e.response;
+          if (!response || typeof response !== "object") return failure(null);
+          if (response.status === "cancelled")
+            return { interrupted: true, usage: response.usage };
+          if (response.status !== "completed")
+            return {
+              ...failure(response.status_details?.error),
+              usage: response.usage,
+            };
+          const calls = Array.isArray(response.output)
+            ? response.output.filter((i) => i?.type === "function_call")
+            : [];
+          if (!calls.length) return { done: true, usage: response.usage };
           return {
-            usage: e.response.usage,
-            calls: calls.map((c) => ({
-              id: c.call_id,
-              name: c.name,
-              args: c.status === "completed" ? JSON.parse(c.arguments) : null,
-            })),
+            usage: response.usage,
+            calls: calls.map((c) => {
+              let args = null;
+              if (c.status === "completed") {
+                try {
+                  args = JSON.parse(c.arguments);
+                } catch {
+                  // Unreadable arguments plan nothing; the caller asks
+                  // for a fresh call instead of crashing the session.
+                  args = null;
+                }
+              }
+              return { id: c.call_id, name: c.name, args };
+            }),
           };
         }
         case "error":

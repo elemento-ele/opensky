@@ -3,7 +3,7 @@ const input = $("prompt");
 const panel = $("bar");
 const closeReply = $("close-reply");
 let practice = "";
-const lastBarButton = () => ($("go").hidden ? $("gear") : $("go"));
+const lastBarButton = () => ($("go").hidden ? $("token-ring") : $("go"));
 const wave = new Wave($("wave"));
 closeReply.append(draw("close"));
 $("go").append(draw("mic"));
@@ -86,7 +86,9 @@ screen.addEventListener?.("change", fit);
 function announce(text) {
   if ($("live").textContent !== text) $("live").textContent = text;
 }
-function refresh() {
+let gearIcon = "",
+  goIcon = "mic";
+function paintBar() {
   const typed = !!input.value.trim();
   const idle = mode === "idle";
   const running =
@@ -112,12 +114,14 @@ function refresh() {
   closeReply.title = tr("Close");
   closeReply.setAttribute("aria-label", closeReply.title);
   $("words").hidden = idle || (mode === "listening" && !said);
-  $("words").textContent = said;
+  if ($("words").textContent !== said) $("words").textContent = said;
   $("rec").hidden = !recording;
   $("wave").hidden = mode !== "listening";
   $("gear").hidden = !idle || !!prefs?.wayland;
   const open = !$("settings").hidden;
-  $("gear").replaceChildren(draw(open ? "close" : "gear"));
+  // Icons are redrawn only when they actually change.
+  if (gearIcon !== (open ? "close" : "gear"))
+    $("gear").replaceChildren(draw((gearIcon = open ? "close" : "gear")));
   $("gear").title = tr(open ? "Close" : "Settings");
   $("gear").setAttribute("aria-label", $("gear").title);
   $("carry").hidden = mode !== "paused";
@@ -133,13 +137,34 @@ function refresh() {
       : voiceOff && !typed;
   $("go").classList.toggle("mic", !typed);
   $("go").classList.toggle("stop", typed);
-  $("go").replaceChildren(draw(typed ? "send" : "mic"));
+  if (goIcon !== (typed ? "send" : "mic"))
+    $("go").replaceChildren(draw((goIcon = typed ? "send" : "mic")));
   $("go").title = tr(typed ? "Send" : "Start listening");
   $("go").setAttribute("aria-label", $("go").title);
   if (mode === "listening") wave.start();
   else wave.stop();
   refreshTokenRing();
   fit();
+}
+// Bursts (typing, transcript fragments) paint once now and once on the
+// next frame, instead of once per call. A lone refresh is immediate.
+let refreshQueued = false,
+  refreshDirty = false;
+function refresh(force) {
+  if (refreshQueued && !force) {
+    refreshDirty = true;
+    return;
+  }
+  paintBar();
+  if (typeof requestAnimationFrame !== "function") return;
+  refreshQueued = true;
+  requestAnimationFrame(() => {
+    refreshQueued = false;
+    if (refreshDirty) {
+      refreshDirty = false;
+      paintBar();
+    }
+  });
 }
 // Token ring and panel. Numbers come from the main process, which only
 // records usage providers reported and limits the person set.
@@ -233,11 +258,15 @@ function tokenPanelNodes() {
         (key.active ? ".active" : "") +
         (key.state === "limit-over" ? ".limit-over" : ""),
       {
-        onclick: () =>
+        // The active key (including the env key) is already active:
+        // pressing it does nothing instead of erroring or restarting.
+        onclick: () => {
+          if (key.active) return;
           sky
             .invoke("keys", "activate", { keyId: key.id })
             .then(applyPrefs)
-            .catch(fail),
+            .catch(fail);
+        },
       },
       key.name,
       h(
@@ -627,7 +656,7 @@ function finish({ kind, text, notice: problem }) {
     doneTimer = setTimeout(() => {
       show(voice ? "listening" : "idle");
     }, 5000);
-    return refresh();
+    return refresh(true);
   }
   if (kind === "reply") {
     show(voice ? "listening" : "idle");
@@ -932,8 +961,10 @@ let lastSample,
   pendingFrame,
   captureEpoch = 0;
 
-// Live samples about once a second. A burst of video frames is a hint
-// that the monitor may still be presenting a scroll when the user asks.
+// Live listening samples about once a second. A burst of video frames
+// across that sample is a hint that the monitor may still be presenting
+// a scroll when the user asks. The window tolerates capture time on top
+// of the one-second pace, so the settle wait still triggers.
 function noteSample(track, previous) {
   try {
     if (
@@ -948,8 +979,8 @@ function noteSample(track, previous) {
     const elapsed = previous && at - previous.at;
     const moving =
       previous?.track === track &&
-      elapsed >= 800 &&
-      elapsed <= 1500 &&
+      elapsed >= 700 &&
+      elapsed <= 2000 &&
       count - previous.count >= 8;
     lastSample = { track, at, count, moving };
   } catch {
@@ -1025,7 +1056,7 @@ async function media(kind, arg, fresh = false, windowOnly = false) {
     if (
       !wait &&
       previous?.moving &&
-      performance.now() - previous.at <= 1500 &&
+      performance.now() - previous.at <= 2000 &&
       previous.track === display.getVideoTracks()[0] &&
       typeof video.requestVideoFrameCallback === "function" &&
       typeof video.cancelVideoFrameCallback === "function"
@@ -1099,8 +1130,12 @@ function record(seconds) {
 }
 let speechContext,
   speechAt = 0;
+// Bumped on every stop, so a chunk still being prepared when the stop
+// arrives does not start playing after it.
+let speechGeneration = 0;
 const speechSources = new Set();
 function stopSpeech() {
+  speechGeneration++;
   for (const source of speechSources) {
     try {
       source.stop();
@@ -1112,9 +1147,11 @@ function stopSpeech() {
 }
 async function playSpeech({ pcm, rate = 24000 } = {}) {
   if (!pcm) return;
+  const generation = speechGeneration;
   try {
     speechContext ??= new AudioContext();
     await speechContext.resume();
+    if (generation !== speechGeneration) return;
     const raw = atob(pcm);
     const samples = new Int16Array(raw.length / 2);
     for (let i = 0; i < samples.length; i++)

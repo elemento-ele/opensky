@@ -418,6 +418,41 @@ function gnome(options) {
       const steps = Math.sign(dy) * Math.max(1, Math.round(Math.abs(dy) / 100));
       await portal.call("scroll", { steps });
     },
+    // Hold the button, move in steps, always release — even when a
+    // move fails — so GNOME is never left mid-drag.
+    async drag(from, to) {
+      for (const point of [from, to])
+        if (!Number.isSafeInteger(point.x) || !Number.isSafeInteger(point.y))
+          throw Error("Invalid pointer coordinates.");
+      await portal.call("move", { x: from.x, y: from.y });
+      await portal.call("button", {
+        x: from.x,
+        y: from.y,
+        button: "left",
+        state: 1,
+      });
+      let failure;
+      try {
+        for (let i = 1; i <= 8; i++)
+          await portal.call("move", {
+            x: Math.round(from.x + ((to.x - from.x) * i) / 8),
+            y: Math.round(from.y + ((to.y - from.y) * i) / 8),
+          });
+      } catch (error) {
+        failure = error;
+      }
+      try {
+        await portal.call("button", {
+          x: to.x,
+          y: to.y,
+          button: "left",
+          state: 0,
+        });
+      } catch (error) {
+        failure ??= error;
+      }
+      if (failure) throw failure;
+    },
     press: (names) =>
       portal.call("press", {
         // The helper finds letters on the active keyboard layout.

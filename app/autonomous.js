@@ -135,41 +135,66 @@ const clean = (text) =>
     .replace(/[.!?]+$/, "");
 
 // Local scroll commands with a pane: "scroll discord messages down",
-// "scroll the channel list", "scroll down in discord", "scroll to bottom".
+// "scroll the channel list", "scroll down in discord", "scroll to bottom",
+// "scroll messages in discord down", "scroll down the channel list".
 function parseScrollCommand(input) {
   const text = clean(input);
   const paneNames =
     "messages?|chat|channels?|members?|servers?|threads?|search|list|sidebar|main|page";
-  let m = new RegExp(
-    `^scroll (?:the )?(?:(discord) )?(?:(${paneNames})(?: list| pane)? )?(up|down)?$`,
-  ).exec(text);
-  if (!m)
-    m = new RegExp(
-      `^scroll (up|down)(?: in (?:the )?(?:(discord) )?(${paneNames})(?: list| pane)?)?$`,
-    ).exec(text) && [
-      null,
-      /discord/.test(text) ? "discord" : undefined,
-      new RegExp(`(${paneNames})`).exec(text)?.[1],
-      /^scroll (up|down)/.exec(text)[1],
-    ];
+  const pane = `(?:the )?(${paneNames})(?: list| pane)?`;
+  const place = `(?:(?:the )?(discord)(?: ${pane})?|${pane}(?: in (?:the )?(discord))?)`;
+  let app,
+    named,
+    direction,
+    amount = 600;
+  let m =
+    // scroll [place] [up|down] / scroll [place] to top|bottom
+    new RegExp(
+      `^scroll (?:(?:in )?${place})?(?: (up|down)| to (?:the )?(top|bottom))?$`,
+    ).exec(text) ||
+    // scroll up|down [in] [place] / scroll down the channel list
+    new RegExp(`^scroll (up|down)(?: (?:in )?${place})?$`).exec(text) ||
+    // scroll to [the] top|bottom [of|in place]
+    new RegExp(
+      `^scroll to (?:the )?(top|bottom)(?: (?:of|in) ${place})?$`,
+    ).exec(text);
   if (!m) return null;
-  // Plain "scroll down" keeps pointer behaviour; pane point only when
-  // a pane or app is named.
-  if (!m[1] && !m[2]) return null;
-  const app = m[1] || (/\bdiscord\b/.test(text) ? "discord" : undefined);
-  const pane = (m[2] || "messages").replace(/s$/, (s) =>
-    ["messages", "channels", "members", "servers", "threads"].includes(m[2])
-      ? s
-      : "",
-  );
-  const dy = m[3] === "up" ? -600 : 600;
+  const groups = m.slice(1).filter(Boolean);
+  app = groups.includes("discord") ? "discord" : undefined;
+  named = groups.find((g) => new RegExp(`^(?:${paneNames})$`).test(g));
+  direction = groups.find((g) => ["up", "down", "top", "bottom"].includes(g));
+  if (direction === "top" || direction === "bottom") amount = 3000;
+  // Plain "scroll down" keeps pointer behaviour; a pane point only when
+  // a pane or app is named, or top/bottom asks for the whole pane.
+  if (!app && !named && amount !== 3000) return null;
+  // "scroll to the bottom" with no place is the local ctrl+end shortcut.
+  if (!app && !named && /^scroll to the (?:top|bottom)$/.test(text))
+    return null;
+  const dy = direction === "up" || direction === "top" ? -amount : amount;
   return {
     action: "scroll",
-    ...panePoint(app, m[2] || "messages"),
+    ...panePoint(app, named || "messages"),
     dy,
-    pane: m[2] || "messages",
+    pane: named || "messages",
     app,
   };
+}
+
+// A trigger counts only where it is not negated: "don't read this" is
+// not a read goal, and "open discord but do not download" is an open
+// goal, not a download. A negation in another clause does not cancel
+// a positive trigger ("read this but don't download" still reads).
+const NEGATION =
+  /\b(?:don[’']?t|do not|never|not|no|stop|avoid|without)\b((?:\s+\S+){0,4})\s*$/;
+function hasPositive(text, trigger) {
+  for (const clause of text.split(/\bbut\b|\band then\b|;|,/)) {
+    const pattern = new RegExp(trigger.source, "gi");
+    for (let m; (m = pattern.exec(clause));) {
+      if (!NEGATION.test(clause.slice(0, m.index))) return true;
+      if (!m[0]) pattern.lastIndex++;
+    }
+  }
+  return false;
 }
 
 // Expand a short command into the full goal. The model gets this plan
@@ -178,7 +203,7 @@ function expandGoal(input) {
   const text = clean(input);
   const app = /\bdiscord\b/.test(text) ? "discord" : undefined;
   if (
-    /\bread\b/.test(text) &&
+    hasPositive(text, /\bread\b/) &&
     !/\bread (?:the )?(?:button|label|title)\b/.test(text)
   )
     return {
@@ -198,7 +223,7 @@ function expandGoal(input) {
         "summarise with important points, names, links and decisions",
       ],
     };
-  if (/^scroll\b/.test(text))
+  if (hasPositive(text, /^\s*(?:then\s+)?scroll\b/))
     return {
       kind: "scroll",
       app,
@@ -209,7 +234,7 @@ function expandGoal(input) {
         "never say not able to scroll; report only a real blocker after all routes",
       ],
     };
-  if (/\bdownload\b/.test(text))
+  if (hasPositive(text, /\bdownload\b/))
     return {
       kind: "download",
       app,
@@ -220,7 +245,7 @@ function expandGoal(input) {
         "open the folder or file if that helps",
       ],
     };
-  if (/\b(?:fix|error|broken|not working)\b/.test(text))
+  if (hasPositive(text, /\b(?:fix|error|broken|not working)\b/))
     return {
       kind: "fix",
       app,
@@ -231,7 +256,7 @@ function expandGoal(input) {
         "report what was fixed or the exact remaining blocker",
       ],
     };
-  if (/^open\b/.test(text))
+  if (hasPositive(text, /^\s*(?:then\s+)?open\b/))
     return {
       kind: "open",
       app,
@@ -242,7 +267,7 @@ function expandGoal(input) {
         "report ready with what is on screen",
       ],
     };
-  if (/\b(?:find|search|look for)\b/.test(text))
+  if (hasPositive(text, /\b(?:find|search|look for)\b/))
     return {
       kind: "search",
       app,

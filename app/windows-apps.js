@@ -136,6 +136,43 @@ async function openWindowsApp(
 
 const MATCH_THRESHOLD = 400;
 const EXACT_SCORE = 1000;
+// A match this strong is accepted at once; later sources are not read.
+const EARLY_ACCEPT_SCORE = 900;
+// Source indexes and not-found answers are reused briefly, so asking
+// again does not re-walk Program Files or re-query the registry.
+const INDEX_TTL_MS = 30000;
+const NEGATIVE_TTL_MS = 15000;
+const defaultSource = {};
+const sourceCaches = new WeakMap();
+function cacheFor(owners) {
+  let node = sourceCaches;
+  for (const owner of owners) {
+    let next = node.get(owner);
+    if (!next) node.set(owner, (next = new WeakMap()));
+    node = next;
+  }
+  let cache = node.get(defaultSource);
+  if (!cache) node.set(defaultSource, (cache = new Map()));
+  return cache;
+}
+function cacheGet(owners, key, ttl, now) {
+  if (!(ttl > 0)) return undefined;
+  const cache = cacheFor(owners);
+  const hit = cache.get(key);
+  if (!hit) return undefined;
+  if (now - hit.at > ttl) {
+    cache.delete(key);
+    return undefined;
+  }
+  return hit.value;
+}
+function cacheSet(owners, key, value, ttl, now) {
+  if (!(ttl > 0)) return;
+  const cache = cacheFor(owners);
+  cache.delete(key);
+  cache.set(key, { at: now, value });
+  while (cache.size > 64) cache.delete(cache.keys().next().value);
+}
 // Small per-source bonus: earlier sources win ties, but an exact name
 // anywhere still beats a fuzzy name in an earlier source.
 const SOURCE_BONUS = {
@@ -279,12 +316,24 @@ function entryIsDirectory(entry) {
 
 // Bounded recursive listing. listDir(dir) returns names or
 // { name, isDirectory } entries; a missing folder simply yields nothing.
-async function walk(root, { listDir, maxDepth, maxEntries, extensions }) {
+// visit(file) scores each file as it is found and may return true to
+// stop the walk at once; then the listing is incomplete (complete:
+// false) and must not be cached as a full index.
+async function walk(
+  root,
+  { listDir, maxDepth, maxEntries, extensions, visit },
+) {
   const found = [];
   let seen = 0;
+  let stopped = false;
   const queue = [{ dir: root, depth: 0 }];
-  while (queue.length && seen < maxEntries) {
-    const { dir, depth } = queue.shift();
+  // Index pointer, not shift(): shifting a long queue is O(n) each step.
+  for (
+    let head = 0;
+    head < queue.length && seen < maxEntries && !stopped;
+    head++
+  ) {
+    const { dir, depth } = queue[head];
     let entries;
     try {
       entries = await listDir(dir);
@@ -307,11 +356,53 @@ async function walk(root, { listDir, maxDepth, maxEntries, extensions }) {
       } else if (
         extensions.some((ext) => entry.name.toLowerCase().endsWith(ext))
       ) {
-        found.push({ fileName: entry.name, path: full });
+        const file = { fileName: entry.name, path: full };
+        found.push(file);
+        if (visit?.(file)) {
+          stopped = true;
+          break;
+        }
       }
     }
   }
+  return { found, complete: !stopped };
+}
+
+// Walk through the short-lived index cache: a fresh listing is scored
+// from memory with no listDir calls, still stopping at an early accept.
+async function walkIndexed(root, walkOpts, options, visit) {
+  const ttl = options.indexTtlMs ?? INDEX_TTL_MS;
+  const now = options.now ? options.now() : Date.now();
+  const key = [
+    "walk",
+    root.toLowerCase(),
+    walkOpts.maxDepth,
+    walkOpts.maxEntries,
+    walkOpts.extensions.join(","),
+  ].join("|");
+  const cached = cacheGet([options.listDir], key, ttl, now);
+  if (cached) {
+    for (const file of cached) if (visit?.(file)) break;
+    return cached;
+  }
+  const { found, complete } = await walk(root, {
+    ...walkOpts,
+    listDir: options.listDir,
+    visit,
+  });
+  if (complete) cacheSet([options.listDir], key, found, ttl, now);
   return found;
+}
+
+async function fileCandidates(query, root, walkOpts, source, options) {
+  const candidates = [];
+  await walkIndexed(root, walkOpts, options, (file) => {
+    const candidate = candidateFromFile(query, file, source);
+    if (!candidate) return false;
+    candidates.push(candidate);
+    return candidate.score >= EARLY_ACCEPT_SCORE;
+  });
+  return candidates;
 }
 
 function rootsFrom(env, values) {
@@ -491,15 +582,22 @@ function registryExePath(entry) {
 }
 
 async function registryCandidates(query, opts) {
-  let entries;
-  try {
-    entries = await (opts.readRegistry
-      ? opts.readRegistry()
-      : defaultReadRegistry(opts));
-  } catch {
-    return [];
+  const ttl = opts.indexTtlMs ?? INDEX_TTL_MS;
+  const now = opts.now ? opts.now() : Date.now();
+  const owner = opts.readRegistry || opts.execFile || defaultSource;
+  const key = "registry|" + (opts.platform || process.platform);
+  let entries = cacheGet([owner], key, ttl, now);
+  if (!entries) {
+    try {
+      entries = await (opts.readRegistry
+        ? opts.readRegistry()
+        : defaultReadRegistry(opts));
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(entries)) return [];
+    cacheSet([owner], key, entries, ttl, now);
   }
-  if (!Array.isArray(entries)) return [];
   const candidates = [];
   for (const entry of entries.slice(0, 4000)) {
     if (!entry || typeof entry !== "object") continue;
@@ -527,36 +625,35 @@ async function registryCandidates(query, opts) {
         score: score + SOURCE_BONUS.registry,
         source: "registry",
       });
+      if (candidates.at(-1).score >= EARLY_ACCEPT_SCORE) break;
       continue;
     }
     // No executable recorded: look inside the install folder, but only
     // for entries whose recorded name already matches the request.
     const location = entry.installLocation || entry.InstallLocation;
     if (nameScore < MATCH_THRESHOLD || !isDrivePath(location)) continue;
-    const files = await walk(location, {
-      listDir: opts.listDir,
-      maxDepth: 2,
-      maxEntries: 2000,
-      extensions: [".exe"],
-    });
-    const inside = files
-      .map((found) => {
+    const inside = [];
+    await walkIndexed(
+      location,
+      { maxDepth: 2, maxEntries: 2000, extensions: [".exe"] },
+      opts,
+      (found) => {
         const base = found.fileName.replace(/\.exe$/i, "");
-        if (SKIP_EXE.test(base) && scoreAppMatch(query, base) < EXACT_SCORE)
-          return undefined;
-        return {
+        const baseScore = scoreAppMatch(query, base);
+        if (SKIP_EXE.test(base) && baseScore < EXACT_SCORE) return false;
+        inside.push({
           label: name,
           kind: "exe",
           path: found.path,
           exe: found.fileName,
-          score:
-            Math.max(nameScore, scoreAppMatch(query, base)) +
-            SOURCE_BONUS.registry,
+          score: Math.max(nameScore, baseScore) + SOURCE_BONUS.registry,
           source: "registry",
-        };
-      })
-      .filter(Boolean);
+        });
+        return inside.at(-1).score >= EARLY_ACCEPT_SCORE;
+      },
+    );
     if (inside.length) candidates.push(bestOf(inside));
+    if (candidates.at(-1)?.score >= EARLY_ACCEPT_SCORE) break;
   }
   return candidates;
 }
@@ -583,15 +680,25 @@ async function defaultStoreApps(opts) {
 }
 
 async function storeCandidates(query, opts) {
-  let list;
-  try {
-    list = await (typeof opts.storeApps === "function"
-      ? opts.storeApps()
-      : opts.storeApps || defaultStoreApps(opts));
-  } catch {
-    return [];
+  const ttl = opts.indexTtlMs ?? INDEX_TTL_MS;
+  const now = opts.now ? opts.now() : Date.now();
+  const owner =
+    (typeof opts.storeApps === "function" || Array.isArray(opts.storeApps)
+      ? opts.storeApps
+      : opts.execFile) || defaultSource;
+  const key = "store|" + (opts.platform || process.platform);
+  let list = cacheGet([owner], key, ttl, now);
+  if (!list) {
+    try {
+      list = await (typeof opts.storeApps === "function"
+        ? opts.storeApps()
+        : opts.storeApps || defaultStoreApps(opts));
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(list)) return [];
+    cacheSet([owner], key, list, ttl, now);
   }
-  if (!Array.isArray(list)) return [];
   const candidates = [];
   for (const entry of list.slice(0, 2000)) {
     if (!entry || typeof entry !== "object") continue;
@@ -609,6 +716,7 @@ async function storeCandidates(query, opts) {
         score: score + SOURCE_BONUS.store,
         source: "store",
       });
+      if (candidates.at(-1).score >= EARLY_ACCEPT_SCORE) break;
       continue;
     }
     const aumid = validAumid(rawId);
@@ -620,6 +728,7 @@ async function storeCandidates(query, opts) {
       score: score + SOURCE_BONUS.store,
       source: "store",
     });
+    if (candidates.at(-1).score >= EARLY_ACCEPT_SCORE) break;
   }
   return candidates;
 }
@@ -641,13 +750,41 @@ async function resolveWindowsApp(name, opts = {}) {
   const consider = (candidates) => {
     const top = bestOf([best, ...candidates]);
     if (top) best = top;
-    // An exact name cannot be beaten by a later source.
-    return best && best.score >= EXACT_SCORE ? best : undefined;
+    // A strong enough match is accepted without reading later sources.
+    return best && best.score >= EARLY_ACCEPT_SCORE ? best : undefined;
   };
 
   // 1. Learned: a target that already opened under this name wins.
   const learned = await learnedCandidate(query, options);
   if (learned) return learned;
+
+  // A recent not-found for this name and these sources is not re-searched.
+  const negativeTtl = opts.negativeTtlMs ?? NEGATIVE_TTL_MS;
+  const now = opts.now ? opts.now() : Date.now();
+  const negativeOwners = [
+    options.listDir,
+    opts.readRegistry || opts.execFile || defaultSource,
+    (typeof opts.storeApps === "function" || Array.isArray(opts.storeApps)
+      ? opts.storeApps
+      : opts.execFile) || defaultSource,
+  ];
+  const negativeKey =
+    "missing|" +
+    normalizeAppName(query) +
+    "|" +
+    [
+      env.APPDATA,
+      env.ProgramData || env.PROGRAMDATA,
+      env.ProgramFiles,
+      env.ProgramW6432,
+      env["ProgramFiles(x86)"],
+      env.LOCALAPPDATA,
+      env.USERPROFILE,
+    ]
+      .map((value) => String(value || "").toLowerCase())
+      .join("|");
+  if (cacheGet(negativeOwners, negativeKey, negativeTtl, now))
+    throw notFoundError(query);
 
   // 2. Start Menu shortcuts, per-user then all-users.
   const startMenus = rootsFrom(env, [
@@ -662,21 +799,21 @@ async function resolveWindowsApp(name, opts = {}) {
       : undefined,
   ]);
   for (const root of startMenus) {
-    const files = await walk(root, {
-      listDir: options.listDir,
-      maxDepth: 5,
-      maxEntries,
-      extensions: [".lnk"],
-    });
-    const exact = consider(
-      files.map((file) => candidateFromFile(query, file, "start-menu")),
+    const accepted = consider(
+      await fileCandidates(
+        query,
+        root,
+        { maxDepth: 5, maxEntries, extensions: [".lnk"] },
+        "start-menu",
+        options,
+      ),
     );
-    if (exact) return exact;
+    if (accepted) return accepted;
   }
 
   // 3. Registry App Paths and uninstall entries.
-  const registryExact = consider(await registryCandidates(query, options));
-  if (registryExact) return registryExact;
+  const registryAccepted = consider(await registryCandidates(query, options));
+  if (registryAccepted) return registryAccepted;
 
   // 4. Program Files and per-user Programs executables.
   const programRoots = rootsFrom(env, [
@@ -688,21 +825,21 @@ async function resolveWindowsApp(name, opts = {}) {
       : undefined,
   ]);
   for (const root of programRoots) {
-    const files = await walk(root, {
-      listDir: options.listDir,
-      maxDepth: 4,
-      maxEntries,
-      extensions: [".exe"],
-    });
-    const exact = consider(
-      files.map((file) => candidateFromFile(query, file, "program-files")),
+    const accepted = consider(
+      await fileCandidates(
+        query,
+        root,
+        { maxDepth: 4, maxEntries, extensions: [".exe"] },
+        "program-files",
+        options,
+      ),
     );
-    if (exact) return exact;
+    if (accepted) return accepted;
   }
 
   // 5. Store apps.
-  const storeExact = consider(await storeCandidates(query, options));
-  if (storeExact) return storeExact;
+  const storeAccepted = consider(await storeCandidates(query, options));
+  if (storeAccepted) return storeAccepted;
 
   // 6. Portable executables and shortcuts on Desktop / in Downloads.
   const portableRoots = rootsFrom(env, [
@@ -714,19 +851,20 @@ async function resolveWindowsApp(name, opts = {}) {
       : undefined,
   ]);
   for (const root of portableRoots) {
-    const files = await walk(root, {
-      listDir: options.listDir,
-      maxDepth: 2,
-      maxEntries: 4000,
-      extensions: [".exe", ".lnk"],
-    });
-    const exact = consider(
-      files.map((file) => candidateFromFile(query, file, "portable")),
+    const accepted = consider(
+      await fileCandidates(
+        query,
+        root,
+        { maxDepth: 2, maxEntries: 4000, extensions: [".exe", ".lnk"] },
+        "portable",
+        options,
+      ),
     );
-    if (exact) return exact;
+    if (accepted) return accepted;
   }
 
   if (best) return best;
+  cacheSet(negativeOwners, negativeKey, true, negativeTtl, now);
   throw notFoundError(query);
 }
 

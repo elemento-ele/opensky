@@ -241,7 +241,7 @@ class Live {
     }
     this.refresh = setTimeout(
       () => this.prefetch(g).catch((e) => this.fail(e.message)),
-      350,
+      800,
     );
     this.refresh.unref?.();
   }
@@ -283,7 +283,9 @@ class Live {
       case "input_audio_buffer.committed":
         if (this.speaking !== this.generation) return;
         this.rounds = 0;
-        if (this.preview && Date.now() - this.preview.at < 500) {
+        // One prefetch interval old is still the current view; older
+        // than that, take a fresh picture instead.
+        if (this.preview && Date.now() - this.preview.at < 900) {
           if (this.preview.frame !== this.uploaded)
             this.sendImage(this.preview.frame);
           const { frame } = this.preview,

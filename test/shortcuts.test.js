@@ -400,7 +400,9 @@ test("pointer actions use the current location and literals preserve punctuation
   });
   assert.equal(local("type Hello,   please?").text, "Hello,   please?");
   assert.equal(local("label Already\nDone!").text, "Already\nDone!");
-  assert.throws(() => validate([local("scroll down 3001")]), /Invalid scroll/);
+  // A local scroll amount clamps to the valid range instead of failing.
+  assert.equal(local("scroll down 3001").dy, 3000);
+  assert.equal(validate([local("scroll down 3001")]).length, 1);
 });
 test("type preserves spaces after the first separator, including at the end", () => {
   assert.deepEqual(local("type Hello, "), { action: "type", text: "Hello, " });
