@@ -113,10 +113,68 @@ async function speakText(text, { key, model, fetchImpl, voice } = {}) {
   }
 }
 
+// Split into short speakable chunks so the first sound starts after the
+// first sentence, not after the whole reply is synthesized.
+function speechChunks(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return [];
+  const parts = clean.match(/[^.!?\n]+[.!?]?/g) || [clean];
+  const chunks = [];
+  for (const part of parts) {
+    const piece = part.trim();
+    if (!piece) continue;
+    if (piece.length <= 90) chunks.push(piece);
+    else
+      for (let i = 0; i < piece.length; i += 90)
+        chunks.push(piece.slice(i, i + 90).trim());
+  }
+  return chunks.filter(Boolean);
+}
+const phraseCache = new Map();
+// Stream TTS: fetch chunks in parallel, emit in order as each is ready.
+// onChunk({pcmBase64, rate, first}) per chunk; resolves {ok, chunks,
+// firstAudioMs}. Failure of one chunk never blocks the rest or the task.
+async function speakStream(text, options = {}, onChunk = () => {}) {
+  const started = Date.now();
+  const chunks = speechChunks(text);
+  if (!chunks.length) return { ok: false, error: "Text is not speakable" };
+  const jobs = chunks.map((chunk) => {
+    const cacheKey = chunk.toLowerCase();
+    if (phraseCache.has(cacheKey))
+      return Promise.resolve({
+        ok: true,
+        pcmBase64: phraseCache.get(cacheKey),
+        cached: true,
+      });
+    return speakText(chunk, options).then((result) => {
+      if (result?.ok && chunk.length <= 30)
+        phraseCache.set(cacheKey, result.pcmBase64);
+      return result;
+    });
+  });
+  let firstAudioMs = null,
+    ok = 0;
+  for (const job of jobs) {
+    const result = await job.catch(() => null);
+    if (!result?.ok) continue;
+    ok++;
+    if (firstAudioMs === null) firstAudioMs = Date.now() - started;
+    onChunk({
+      pcmBase64: result.pcmBase64,
+      rate: 24000,
+      first: ok === 1,
+      usage: result.usage || null,
+    });
+  }
+  return { ok: ok > 0, chunks: ok, firstAudioMs };
+}
+
 module.exports = {
   DEFAULT_TTS_MODEL,
   DEFAULT_VOICE,
   MAX_SPEAK_CHARS,
   shouldSpeak,
   speakText,
+  speechChunks,
+  speakStream,
 };

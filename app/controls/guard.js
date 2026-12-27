@@ -16,7 +16,8 @@ const {
 } = require("../commands");
 const { unsupported } = require("../window-only");
 const { cost, needsHand } = require("./cost");
-const { asksPermission } = require("../permission-mode");
+const { asksPermission, modeName } = require("../permission-mode");
+const { isRecoverablePause } = require("../recovery");
 
 const uncertain =
   "No visible change. Inspect the next image. Do not repeat this input or assume it worked.";
@@ -82,7 +83,15 @@ function verifyClick(step, items) {
             (name.length >= 3 && label.includes(name)),
         )
   ).map(({ item }) => item);
-  if (!matches.length) return { ok: false, step, reason: "label-not-found" };
+  if (!matches.length) {
+    // Text that names no control (e.g. model claiming "approved") is not a
+    // label. If the point is on a real control, approval rules for that
+    // control still apply; only a point on nothing is sent back.
+    const under = hit(items, step.x, step.y);
+    return under
+      ? { ok: true, step, item: under, unverified: true }
+      : { ok: false, step, reason: "label-not-found" };
+  }
   const atCoords = matches.find(
     (item) =>
       [item.left, item.top, item.w, item.h, step.x, step.y].every(
@@ -106,6 +115,34 @@ function verifyClick(step, items) {
     step: { ...step, x: place.x, y: place.y },
     item,
     corrected: true,
+  };
+}
+
+// Snap a coordinate click onto the real control: the one under the point,
+// or the one clearly nearest control when the model missed by a little.
+// This is the wrong-target fix for clicks with no label to verify.
+function snapClick(step, items) {
+  if (!step?.action?.includes("click") || step.x == null || !items?.length)
+    return { step, item: null, snapped: false };
+  const under = hit(items, step.x, step.y);
+  const ranked = items
+    .map((item) => {
+      const c = center(item);
+      return { item, c, d: Math.hypot(c.x - step.x, c.y - step.y) };
+    })
+    .sort((a, b) => a.d - b.d);
+  // Already on a control: keep the exact point. Only a near miss snaps.
+  const pick = under
+    ? null
+    : ranked[0]?.d <= 60 &&
+        (ranked.length < 2 || ranked[1].d > ranked[0].d + 10)
+      ? ranked[0]
+      : null;
+  if (!pick) return { step, item: null, snapped: false };
+  return {
+    step: { ...step, x: pick.c.x, y: pick.c.y },
+    item: pick.item,
+    snapped: pick.c.x !== step.x || pick.c.y !== step.y,
   };
 }
 // Only a plain click has a predictable effect on these controls. A selected
@@ -822,6 +859,13 @@ class Guard {
         step.x = verified.step.x;
         step.y = verified.step.y;
         item = hit(items, step.x, step.y) ?? verified.item ?? item;
+      } else if (!verified.item) {
+        const snapped = snapClick(step, items);
+        if (snapped.item) {
+          step.x = snapped.step.x;
+          step.y = snapped.step.y;
+          item = snapped.item;
+        }
       }
     }
     if (
@@ -1212,13 +1256,38 @@ class Guard {
   // an input. Wait until the place is calm, because a video never is. Null means
   // that the request pauses, as it does for any other reason. `ran` has the
   // steps of this call that came before.
-  async lookAgain(error, ran = []) {
+  async lookAgain(error, ran = [], currentStep = null) {
     const { signal, capture, observation } = this;
+    const auto = modeName(this.reviewMode()) !== "ask";
+    // Auto/Turbo: a plain target-changed pause (no redrawn metadata) is
+    // recovered the same way: fresh picture, model decides again, no card.
+    if (
+      auto &&
+      !error?.redrawn &&
+      isRecoverablePause(error) &&
+      !this.answered &&
+      !capture?.goal &&
+      !this.scope?.active &&
+      this.looks < 3
+    ) {
+      signal.throwIfAborted();
+      this.looks++;
+      this.skipped = this.unfinished = true;
+      this.newest = this.cached = null;
+      if (capture) capture.unsent = ran.every((s) => !mutates(s));
+      const count = ran.length;
+      return [
+        count && `Only the first ${count > 1 ? count + " steps" : "step"} ran.`,
+        "The target moved before the next step finished, so nothing more was sent. Inspect the new image, re-ground the same request, and carry on without asking. Do not repeat a step that ran; if a click already had its effect, continue from the result.",
+      ]
+        .filter(Boolean)
+        .join(" ");
+    }
     const { step, area, lively, pressed } = error?.redrawn ?? {};
     if (
       !step ||
       !observation ||
-      this.looks >= 2 ||
+      this.looks >= (auto ? 3 : 2) ||
       // Someone allowed exactly what they saw.
       this.answered ||
       capture?.goal ||
@@ -1866,4 +1935,5 @@ module.exports = {
   needsFocus,
   upToNextLook,
   verifyClick,
+  snapClick,
 };

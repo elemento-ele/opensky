@@ -63,7 +63,9 @@ const {
   openWindowsApp,
   openAnyWindowsApp,
 } = require("./windows-apps");
-const { shouldSpeak, speakText } = require("./gemini-voice");
+const { shouldSpeak, speakText, speakStream } = require("./gemini-voice");
+const { contextSizeFor, tpmLimitInfo } = require("./model-catalog");
+const { shouldAutoRecover } = require("./recovery");
 const { parseDictation, isRefusal } = require("./dictation");
 const { stepDelayMs, openDelayMs } = require("./continuous");
 const Live = require("./realtime");
@@ -402,6 +404,23 @@ function problem(message) {
         : tr(message),
       right: { label: tr("OK"), act: "dismiss" },
     });
+  if (
+    request?.text &&
+    shouldAutoRecover(reviewMode(), original, request.recoveries || 0)
+  ) {
+    // Auto/Turbo: target moved is not a stop. Look again and carry on.
+    request.recoveries = (request.recoveries || 0) + 1;
+    status("Working…");
+    const text = request.text;
+    setTimeout(() => {
+      if (request?.text === text)
+        run(
+          "Carry on with this request. The target moved, so look at the screen first and re-ground it: " +
+            text,
+        );
+    }, 60);
+    return;
+  }
   if (original.startsWith("Paused · ") || original === "Cancelled")
     return end("notice", paused(tr(message)));
   end(
@@ -944,10 +963,10 @@ function tokenPanel() {
   const context =
     last && last.provider === connection && last.model === model
       ? tokenUsage.contextState(
-          knownContexts.get(model) || config.contextSizes?.[model],
+          knownContexts.get(model) || contextSizeFor(model, config),
           last.input,
         )
-      : null;
+      : tokenUsage.contextState(contextSizeFor(model, config), 0);
   const active = keys.find((key) => key.active);
   const next = tokenUsage.nextReadyKey(
     keys,
@@ -987,7 +1006,8 @@ function tokenPanel() {
     reviewMode: reviewMode(),
     geminiVoice: config.geminiVoice !== false,
     tpm: tpmState.tpm,
-    tpmLimit: tokenUsage.tpmLimitFor(active, config, model),
+    tpmLimit: tpmLimitInfo(active, config, model)?.limit ?? null,
+    tpmLimitSource: tpmLimitInfo(active, config, model)?.source ?? null,
     autoSwitch: config.autoSwitchKeys !== false,
     keys,
     today,
@@ -1031,6 +1051,7 @@ function recordUsage(usage, keyId) {
 }
 // Gemini voice: short status/reply speech. Failure is silent, text stays.
 let speaking = Promise.resolve();
+let liveSpokeAt = 0;
 function speakStatus(text, exact = false) {
   const clean = typeof text === "string" ? text.trim() : "";
   if (!clean || (!exact && clean.length > 220)) return speaking;
@@ -1038,14 +1059,21 @@ function speakStatus(text, exact = false) {
     return speaking;
   // Status speech only on a Google connection; exact dictated speech
   // may use a saved Google key from any connection.
-  if (!exact && !["gemini", "google"].includes(provider()))
-    return speaking;
+  if (!exact && !["gemini", "google"].includes(provider())) return speaking;
   const key =
     readKey("gemini", config, safeStorage, providerEnv) ||
     readKey("google", config, safeStorage, providerEnv);
   if (!key) return speaking;
+  // Live native audio already spoke this reply in real time; TTS again
+  // would be the slow echo Miko heard.
+  if (!exact && liveSpokeAt && Date.now() - liveSpokeAt < 15000)
+    return speaking;
   speaking = speaking
-    .then(() => speakText(clean, { key, model: config.geminiVoiceModel }))
+    .then(() =>
+      speakStream(clean, { key, model: config.geminiVoiceModel }, (chunk) =>
+        ui("speak", { pcm: chunk.pcmBase64, rate: chunk.rate }),
+      ),
+    )
     .then((result) => {
       if (!result?.ok) return;
       if (result.usage) {
@@ -1063,7 +1091,6 @@ function speakStatus(text, exact = false) {
             }),
           });
       }
-      ui("speak", { pcm: result.pcmBase64, rate: 24000 });
     })
     .catch(() => {});
   return speaking;
@@ -1139,6 +1166,7 @@ function settings() {
     preferences: config.preferences || "",
     slow: !!config.slow,
     reviewMode: reviewMode(),
+    geminiTier: config.geminiTier === "paid" ? "paid" : "free",
     shareControls: namesShared(),
     // Only these desktops can name their buttons, and not every AI gets them.
     controlNames: !driver.hypr && !driver.gnome && sharesNames(connection),
@@ -2272,6 +2300,28 @@ function finish(message, kind = "done") {
       guard.lost && !here
         ? paused(tr("Paused · The target changed. Ask again."))
         : unsure(tr, guard.reason, !here);
+    if (
+      guard.lost &&
+      !here &&
+      request?.text &&
+      shouldAutoRecover(
+        reviewMode(),
+        "Paused · The target changed. Ask again.",
+        request.recoveries || 0,
+      )
+    ) {
+      request.recoveries = (request.recoveries || 0) + 1;
+      guard.reset(numbers.active, { keepWarm: true });
+      busy = waiting = false;
+      status("Working…");
+      const text = request.text;
+      setTimeout(
+        () =>
+          run("Carry on with this request. Look at the screen first: " + text),
+        60,
+      );
+      return;
+    }
   } else if (guard.unverifiedLaunch) {
     kind = "note";
     message = tr("Did that work?");
@@ -3588,6 +3638,11 @@ function connect() {
   const client = new Client(key, {
     keyId: keyMetadata(config, mode, providerEnv).find((k) => k.active)?.id,
     onUsage: (usage, keyId) => recordUsage(usage, keyId),
+    onAudio: (chunk) => {
+      if (config.geminiVoice === false) return;
+      liveSpokeAt = Date.now();
+      ui("speak", { pcm: chunk.pcm, rate: chunk.rate || 24000 });
+    },
     rotateKey: async () => rotateKey(),
     prepare,
     tr: trace,

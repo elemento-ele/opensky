@@ -160,6 +160,12 @@ const clockTime = (iso) =>
     : "—";
 function tokenPercent(token) {
   if (token?.context) return token.context.percentLeft;
+  // TPM headroom is a real ring % when context/quota are not computable.
+  if (token?.tpm != null && token?.tpmLimit > 0)
+    return Math.max(
+      0,
+      Math.min(100, Math.round(100 - (token.tpm / token.tpmLimit) * 100)),
+    );
   const limited = token?.keys?.filter((key) => key.limit);
   if (limited?.length && token.allLeft !== null) {
     const total = limited.reduce((sum, key) => sum + key.limit, 0);
@@ -195,8 +201,10 @@ function tokenPanelNodes() {
     ? compactNumber(token.context.left) +
       " / " +
       compactNumber(token.context.size)
-    : token.lastInput !== null && token.lastInput !== undefined
-      ? tr("Context size unknown")
+    : token.today?.total
+      ? compactNumber(token.today.total) +
+        " " +
+        tr("today · set limit in Settings")
       : tr("No usage reported yet");
   const ringSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   ringSvg.setAttribute("viewBox", "0 0 142 142");
@@ -272,7 +280,11 @@ function tokenPanelNodes() {
           h(
             "small",
             null,
-            token.context ? tr("context left") : tr("quota left"),
+            token.context
+              ? tr("context left")
+              : token.tpm != null && token.tpmLimit > 0
+                ? tr("TPM left")
+                : tr("quota left"),
             h("br"),
             contextText,
           ),
@@ -313,7 +325,12 @@ function tokenPanelNodes() {
             "div",
             null,
             h("b", null, compactNumber(token.tpmLimit)),
-            h("span", null, tr("TPM limit")),
+            h(
+              "span",
+              null,
+              tr("TPM limit") +
+                (token.tpmLimitSource ? " · " + tr(token.tpmLimitSource) : ""),
+            ),
           ),
           h(
             "div",
@@ -1070,6 +1087,17 @@ function record(seconds) {
 }
 let speechContext,
   speechAt = 0;
+const speechSources = new Set();
+function stopSpeech() {
+  for (const source of speechSources) {
+    try {
+      source.stop();
+    } catch {}
+  }
+  speechSources.clear();
+  speechAt = 0;
+  stream?.getAudioTracks().forEach((track) => (track.enabled = true));
+}
 async function playSpeech({ pcm, rate = 24000 } = {}) {
   if (!pcm) return;
   try {
@@ -1088,8 +1116,12 @@ async function playSpeech({ pcm, rate = 24000 } = {}) {
     speechAt = Math.max(speechContext.currentTime, speechAt);
     // Keep the microphone from hearing Opensky itself.
     stream?.getAudioTracks().forEach((track) => (track.enabled = false));
-    source.onended = () =>
-      stream?.getAudioTracks().forEach((track) => (track.enabled = true));
+    speechSources.add(source);
+    source.onended = () => {
+      speechSources.delete(source);
+      if (!speechSources.size)
+        stream?.getAudioTracks().forEach((track) => (track.enabled = true));
+    };
     source.start(speechAt);
     speechAt += buffer.duration;
   } catch {}
@@ -1179,6 +1211,9 @@ sky.on("ui", async (name, data) => {
       break;
     case "speak":
       playSpeech(data);
+      break;
+    case "speak-stop":
+      stopSpeech();
       break;
     case "record":
       record(data);

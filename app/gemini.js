@@ -422,6 +422,30 @@ class Gemini {
   readWords(frame, signal) {
     return readWords(frame, signal);
   }
+  // Live usageMetadata is cumulative for the session. Report only the
+  // delta since the last report, or tokens today and TPM inflate every
+  // turn (193K TPM against a 65K limit was this bug).
+  reportUsage(usage) {
+    if (!usage) return;
+    const fields = [
+      "promptTokenCount",
+      "candidatesTokenCount",
+      "totalTokenCount",
+    ];
+    const prev = this.usageSeen || {};
+    const delta = {};
+    let grew = false;
+    for (const f of fields) {
+      if (typeof usage[f] !== "number") continue;
+      const before = typeof prev[f] === "number" ? prev[f] : 0;
+      delta[f] = usage[f] >= before ? usage[f] - before : usage[f];
+      if (delta[f] > 0) grew = true;
+    }
+    this.usageSeen = { ...prev };
+    for (const f of fields)
+      if (typeof usage[f] === "number") this.usageSeen[f] = usage[f];
+    if (grew) this.onUsage?.(delta, this.keyId);
+  }
   async receive(e) {
     if (e.resume) this.handle = e.resume.resumable ? e.resume.newHandle : null;
     if (e.renew) {
@@ -429,6 +453,12 @@ class Gemini {
       return this.renewIfIdle();
     }
     if (e.cost != null) this.cost?.(e.cost);
+    if (e.audio?.length && this.onAudio) {
+      // Live native audio streams while the model works. First chunk is
+      // the first sound; no waiting for the full reply or a TTS round trip.
+      for (const chunk of e.audio) this.onAudio(chunk);
+      if (this.turn) this.turn.spokeLive = true;
+    }
     if (e.usage && this.turn) this.turn.usage = e.usage;
     if (e.started) this.speaking = true;
     // The picture after a step can cut Google off in the middle of a sentence.
@@ -487,12 +517,12 @@ class Gemini {
       this.deadline(turn);
     }
     if (e.calls?.length) {
-      if (turn.usage) this.onUsage?.(turn.usage, this.keyId);
+      if (turn.usage) this.reportUsage(turn.usage);
       turn.usage = null;
       return this.execute(turn, e.calls);
     }
     if (e.done) {
-      if (turn.usage) this.onUsage?.(turn.usage, this.keyId);
+      if (turn.usage) this.reportUsage(turn.usage);
       turn.usage = null;
       // Native NON_BLOCKING tools close the originating model turn before
       // generating a follow-up. The router folds the calls into response.done.
@@ -749,6 +779,7 @@ class Gemini {
     }
   }
   disconnect({ keepDeadline = false } = {}) {
+    this.usageSeen = null;
     clearTimeout(this.timeout);
     if (!keepDeadline) clearTimeout(this.timer);
     this.screen?.close();

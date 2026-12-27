@@ -13,6 +13,7 @@ const options = {
   oneWindow: flag,
   automaticUpdates: flag,
   geminiVoice: flag,
+  geminiTier: (value) => ["free", "paid"].includes(value),
   reviewMode: (value) => ["matters", "all", "never"].includes(value),
   speed: (value) => ["", "priority", "ultrafast"].includes(value),
   pointerMode: (value) => value === pointerMode(value),

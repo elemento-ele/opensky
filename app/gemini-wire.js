@@ -111,6 +111,23 @@ function google(key, model, preferences, tool = baseTool) {
         cancelled: e.toolCallCancellation?.ids,
         usage: e.usageMetadata,
         delta: content?.outputTranscription?.text,
+        // Native Live audio, streamed as it arrives: this is the real-time
+        // voice. Dropping it and re-synthesizing with TTS after the reply
+        // is what made sound come too slow.
+        audio: Array.isArray(parts)
+          ? parts
+              .map((part) => part?.inlineData || part?.inline_data)
+              .filter((inline) => inline?.data)
+              .map((inline) => ({
+                pcm: inline.data,
+                rate:
+                  Number(
+                    /rate=(\d+)/.exec(
+                      inline.mimeType || inline.mime_type || "",
+                    )?.[1],
+                  ) || 24000,
+              }))
+          : [],
         visible: Array.isArray(parts)
           ? parts
               .filter(
@@ -185,6 +202,8 @@ function router(key, model, preferences, tool = baseTool) {
           return { spoken: true };
         case "conversation.item.input_audio_transcription.completed":
           return { spoken: !!e.transcript?.trim(), transcript: e.transcript };
+        case "response.output_audio.delta":
+          return { audio: e.delta ? [{ pcm: e.delta, rate: 24000 }] : [] };
         case "response.output_audio_transcript.delta":
         case "response.output_text.delta":
           return { delta: e.delta };

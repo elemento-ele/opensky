@@ -636,6 +636,23 @@ const pages = {
         ),
         never && "warn",
       ),
+      choices(
+        tr("Gemini tier"),
+        [
+          {
+            value: "free",
+            title: tr("Free tier"),
+            detail: tr("Token panel shows free-tier TPM limits."),
+          },
+          {
+            value: "paid",
+            title: tr("Paid tier"),
+            detail: tr("Token panel shows paid-tier TPM limits."),
+          },
+        ],
+        prefs.geminiTier || "free",
+        attempt((tier) => set("geminiTier", tier)),
+      ),
     ];
   },
   access() {
