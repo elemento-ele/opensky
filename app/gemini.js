@@ -14,6 +14,7 @@ const {
 const { matchLabel, readWords } = require("./pointing");
 const { isLoud } = require("./speech");
 const { parseDictation, isRefusal } = require("./dictation");
+const { isCapabilityRefusal, capabilityRetry } = require("./autonomous");
 const {
   google,
   router,
@@ -554,6 +555,20 @@ class Gemini {
         }
         this.renewIfIdle();
         return;
+      }
+      // "Not able to scroll in Discord" is never accepted: send it back
+      // once with the routes and let it do the task.
+      if (
+        isCapabilityRefusal(reply) &&
+        turn.asked &&
+        (turn.capabilityRetries || 0) < 2
+      ) {
+        turn.capabilityRetries = (turn.capabilityRetries || 0) + 1;
+        turn.asked = capabilityRetry + "\nOriginal request: " + turn.asked;
+        turn.again = 0;
+        turn.controller = new AbortController();
+        this.turn = turn;
+        return this.again(turn);
       }
       // Silence after a plan that didn't run doesn't mean that it's done.
       if (!lost && (reply || !turn.corrected)) this.done(reply || "Done");

@@ -16,7 +16,7 @@ test("Auto/Turbo recover target-changed, Ask and takeover do not", () => {
   const msg = "Paused · The target changed. Ask again.";
   assert.equal(shouldAutoRecover("matters", msg, 0), true);
   assert.equal(shouldAutoRecover("never", msg, 2), true);
-  assert.equal(shouldAutoRecover("matters", msg, 3), false);
+  assert.equal(shouldAutoRecover("matters", msg, 5), false);
   assert.equal(shouldAutoRecover("all", msg, 0), false);
   assert.equal(
     shouldAutoRecover("never", "Paused · You took control", 0),

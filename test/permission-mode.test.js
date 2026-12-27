@@ -224,13 +224,12 @@ test("verifyClick corrects a click to the one matching control", () => {
   assert.deepEqual([step.x, step.y], [50, 20]);
 });
 
-test("verifyClick refuses a label that is not there", () => {
+test("verifyClick snaps a missing label to the control under the point", () => {
   const step = { action: "click", x: 50, y: 20, text: "Publish" };
-  assert.deepEqual(verifyClick(step, [search, send]), {
-    ok: false,
-    step,
-    reason: "label-not-found",
-  });
+  const snapped = verifyClick(step, [search, send]);
+  assert.equal(snapped.ok, true);
+  assert.equal(snapped.item, search);
+  assert.equal(snapped.unverified, true);
   // Several partial matches and none under the click: no guessing.
   const saveAs = box("Save As", 0, 100);
   const saveCopy = box("Save a Copy", 200, 100);
@@ -286,16 +285,11 @@ test("Guard.before corrects the click, then asks about the real target", async (
   assert.equal(asked[0].kind, "send");
 });
 
-test("Guard.before sends nothing when the label is missing", async () => {
+test("Guard.before snaps a missing-label click to the clear nearest control", async () => {
   const asked = [];
   const guard = guardWith([search], asked);
   const step = { action: "click", x: 50, y: 20, text: "Publish" };
-  await assert.rejects(
-    guard.before(step, async () => {}),
-    (error) => {
-      assert.equal(error.redrawn.step, step);
-      return true;
-    },
-  );
+  await guard.before(step, async () => {});
+  assert.deepEqual([step.x, step.y], [search.x, search.y]);
   assert.equal(asked.length, 0);
 });

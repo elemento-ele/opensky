@@ -756,13 +756,13 @@ test("ChatGPT gets the launch and shortcut limits before the first call", async 
     (m) => m.method === "thread/start",
   ).p;
   assert.doesNotMatch(baseInstructions, /otherwise use OS search/i);
-  assert.match(baseInstructions, /open only.*listed app/i);
+  assert.match(baseInstructions, /any installed app/i);
   assert.match(baseInstructions, /modifiers.*alone/i);
   bot.close();
 });
 
 for (const [bad, hint] of [
-  [{ action: "open", effect: "none", text: "Firefox" }, /listed app/i],
+  [{ action: "open", effect: "none", text: "Firefox" }, /any installed app/i],
   [{ action: "press", effect: "none", text: "Win" }, /modifiers/i],
 ]) {
   test(`ChatGPT can replace a rejected first ${bad.action} batch before input`, async () => {
@@ -1211,18 +1211,18 @@ test("ChatGPT routes numbered Whisper commands locally", async () => {
   assert(!bot.server.messages.some((m) => m.method === "turn/start"));
 });
 
-test("ChatGPT pauses after 20 rounds instead of calling it a failure", async () => {
+test("ChatGPT pauses after 60 rounds instead of calling it a failure", async () => {
   const { bot, events } = client();
   await bot.ask("play the game");
-  for (let id = 1; id <= 21; id++) {
+  for (let id = 1; id <= 61; id++) {
     const steps = [{ action: "click", effect: "none", x: id, y: 5 }];
     const work = bot.receive({
       ...tool,
       id,
       params: { ...tool.params, arguments: { steps } },
     });
-    if (id <= 20) await work;
+    if (id <= 60) await work;
     else await assert.rejects(work, { message: longPause });
   }
-  assert.equal(events.filter(Array.isArray).length, 20);
+  assert.equal(events.filter(Array.isArray).length, 60);
 });

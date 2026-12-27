@@ -504,6 +504,24 @@ function linux(env = process.env, exec = run, keys = spareKeys({ env })) {
           dy > 0 ? "5" : "4",
         ]);
     },
+    async drag(from, to) {
+      supported();
+      if (hypr) throw Error("Drag is not available on this desktop yet.");
+      await exec("xdotool", [
+        "mousemove",
+        String(from.x),
+        String(from.y),
+        "mousedown",
+        "1",
+      ]);
+      for (let i = 1; i <= 8; i++)
+        await exec("xdotool", [
+          "mousemove",
+          String(Math.round(from.x + ((to.x - from.x) * i) / 8)),
+          String(Math.round(from.y + ((to.y - from.y) * i) / 8)),
+        ]);
+      await exec("xdotool", ["mouseup", "1"]);
+    },
     async press(value, signal, expected) {
       supported();
       signal?.throwIfAborted();

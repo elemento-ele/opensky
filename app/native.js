@@ -105,6 +105,22 @@ function quartz() {
         }
     },
     scroll: (dy) => emit(wheel(null, 0, 1, -dy)),
+    drag(from, to) {
+      emit(mouse(null, 1, from, 0));
+      for (let i = 1; i <= 8; i++)
+        emit(
+          mouse(
+            null,
+            6,
+            {
+              x: from.x + ((to.x - from.x) * i) / 8,
+              y: from.y + ((to.y - from.y) * i) / 8,
+            },
+            0,
+          ),
+        );
+      emit(mouse(null, 2, to, 0));
+    },
     key(code, down, mask) {
       const e = keyboard(null, code, down);
       flags(e, mask);
@@ -456,6 +472,20 @@ function windows() {
     scroll(dy) {
       mayUse(active(), windowAt(this.cursorPixels()));
       mouse(2048, 0, 0, -dy >>> 0, 0);
+    },
+    drag(from, to) {
+      mayUse(active(), windowAt(from));
+      const swapped = !!metric(23 /* SWAPBUTTON */);
+      const down = swapped ? 8 : 2;
+      const up = swapped ? 16 : 4;
+      move(from.x, from.y);
+      mouse(down, 0, 0, 0, 0);
+      for (let i = 1; i <= 8; i++)
+        move(
+          Math.round(from.x + ((to.x - from.x) * i) / 8),
+          Math.round(from.y + ((to.y - from.y) * i) / 8),
+        );
+      mouse(up, 0, 0, 0, 0);
     },
     key: (code, down) => key(code, down),
     type(value) {

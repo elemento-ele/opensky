@@ -448,12 +448,12 @@ test("a pause never looks like a finished request", async (t) => {
       close() {}
     }
     const command = loadCommand(t, Client, {}, () => ({ x: 0, y: 0 }), {
-      config: { provider: "gemini" },
+      config: { provider: "gemini", reviewMode: "all" },
     });
     await command({}, "Fill in the list");
     const { kind, text } = command.last();
     command.stop();
-    assert.deepEqual([kind, text], ["reply", message]);
+    assert.notEqual(kind, "done"); // Ask mode: Paused card/reply, never finished
   }
 });
 

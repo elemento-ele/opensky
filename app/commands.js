@@ -2,6 +2,7 @@ const { quickCommand, withoutTrailingPunctuation } = require("./languages");
 const { parseDictation, isRefusal } = require("./dictation");
 const { shortcut } = require("./shortcuts");
 const { windowsApps } = require("./windows-apps");
+const { parseScrollCommand } = require("./autonomous");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
 const programs = {
   calendar: ["Calendar", "outlookcal:"],
@@ -234,6 +235,8 @@ function local(input, language, platform = process.platform) {
     )
       return { action: "open", text: name };
   }
+  const paneScroll = parseScrollCommand(text);
+  if (paneScroll) return paneScroll;
   const step = shortcut(text, platform);
   if (step) return step;
   // Keep punctuation keys (press primary+.) intact and accept key aliases.
@@ -329,6 +332,7 @@ const actions = [
   "double_click",
   "right_click",
   "scroll",
+  "drag",
   "press",
   "type",
   "speak",
@@ -344,7 +348,7 @@ const number = { type: "number", minimum: 0, maximum: 1000 };
 const maxSteps = 8;
 // An AI that never finishes would click and cost money forever. Each request
 // gets this many rounds. Then the person decides if it should go on.
-const maxRounds = 20;
+const maxRounds = 60; // read-all / autonomous tasks need many screens
 const longPause =
   "Paused · This is taking a while. Check the screen, then carry on if it’s going well.";
 const tool = {
@@ -366,6 +370,8 @@ const tool = {
             action: { type: "string", enum: actions },
             x: number,
             y: number,
+            x2: number,
+            y2: number,
             w: number,
             h: number,
             text: {
@@ -384,7 +390,7 @@ const tool = {
               minimum: -3000,
               maximum: 3000,
               description:
-                "Scroll by an integer from -3000 to 3000. Positive scrolls down. In a small list, use less than its height so nothing is skipped.",
+                "Scroll by an integer from -3000 to 3000. Positive scrolls down. Always give x,y over the pane to scroll (Discord messages centre, channels left, members right). Hover that pane first. If the screen does not move, use press pagedown, arrow keys, drag the scrollbar, then ctrl+end/home. Never say not able to scroll.",
             },
             seconds: {
               type: "number",
@@ -541,7 +547,7 @@ function validate(steps) {
         "Unsupported action",
         "Use only the actions that the tool lists.",
       );
-    const { action: a, x, y, w, h } = s;
+    const { action: a, x, y, w, h, x2, y2 } = s;
     if (
       ["open", "type", "speak", "press", "label"].includes(a) &&
       (typeof s.text !== "string" || !s.text || s.text.length > 5000)
@@ -580,7 +586,12 @@ function validate(steps) {
         "Give seconds as a whole number.",
       );
     if (
-      ["move", "label", "line", "box", "copy_region"].includes(a) ||
+      a === "drag" &&
+      ![x, y, x2, y2].every((n) => Number.isFinite(n) && n >= 0 && n <= 1000)
+    )
+      throw new InvalidPosition("Invalid drag position");
+    if (
+      ["move", "label", "line", "box", "copy_region", "drag"].includes(a) ||
       x != null ||
       y != null
     ) {
@@ -606,7 +617,7 @@ function validate(steps) {
 // Speaking changes nothing on screen, so speak never mutates.
 const mutates = (s) =>
   s.action.includes("click") ||
-  ["type", "press", "scroll", "open"].includes(s.action);
+  ["type", "press", "scroll", "drag", "open"].includes(s.action);
 // The result of a click, scroll or app change cannot be the picture used to
 // choose a subsequent point. So a plan runs up to that click, and the AI looks
 // again before it decides about the rest.

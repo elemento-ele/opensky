@@ -414,6 +414,7 @@ function tokenPanelNodes() {
         token.queue.backup ? tr("other provider") : tr("auto"),
       ),
     ),
+    h("p.token-log", null, token.build || ""),
     ...token.switches.map((entry) =>
       h(
         "p.token-log",

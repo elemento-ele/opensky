@@ -65,7 +65,17 @@ const {
 } = require("./windows-apps");
 const { shouldSpeak, speakText, speakStream } = require("./gemini-voice");
 const { contextSizeFor, tpmLimitInfo } = require("./model-catalog");
-const { shouldAutoRecover } = require("./recovery");
+const {
+  shouldAutoRecover,
+  pauseCardAllowed,
+  stuckQuestion,
+} = require("./recovery");
+const {
+  goalPrompt,
+  isCapabilityRefusal,
+  capabilityRetry,
+} = require("./autonomous");
+const { buildInfo } = require("./build-info");
 const { parseDictation, isRefusal } = require("./dictation");
 const { stepDelayMs, openDelayMs } = require("./continuous");
 const Live = require("./realtime");
@@ -355,8 +365,17 @@ const trace = (text, values) => {
 // even a bare "click" is a numbered selection. Once the badges disappear
 // a retry must never turn it into a plain click or a request to the AI.
 let request,
-  acted = false;
+  acted = false,
+  lastGoal = "",
+  recoveries = 0,
+  capabilityRetries = 0;
 function rememberRequest(text) {
+  const clean = String(text || "").replace(
+    /^Carry on with this request\.[^:]*:\s*/,
+    "",
+  );
+  if (clean && clean !== lastGoal) recoveries = capabilityRetries = 0;
+  if (clean) lastGoal = clean;
   request = {
     text,
     number: numberCommand(text, numbers.active, config.language),
@@ -380,6 +399,30 @@ function problem(message) {
   }
   if (original === "Paused · You took control")
     return end("paused", tr("Paused. You took over."));
+  // Auto/Turbo: EVERY recoverable pause recovers, including voice
+  // requests with no request.text and the needsFocus case below.
+  if (shouldAutoRecover(reviewMode(), original, recoveries) && lastGoal) {
+    recoveries++;
+    status("Working…");
+    const text = lastGoal;
+    setTimeout(() => {
+      if (lastGoal === text)
+        run(
+          "Carry on with this request. The target moved, so look at the screen first and re-ground it: " +
+            text,
+        );
+    }, 60);
+    return;
+  }
+  if (
+    !pauseCardAllowed(reviewMode(), original) &&
+    original.startsWith("Paused")
+  )
+    return end("notice", {
+      title: tr("Need one hint"),
+      text: tr(stuckQuestion),
+      right: { label: tr("OK"), act: "dismiss" },
+    });
   if (original === needsFocus && multiple())
     return end(
       "notice",
@@ -404,23 +447,6 @@ function problem(message) {
         : tr(message),
       right: { label: tr("OK"), act: "dismiss" },
     });
-  if (
-    request?.text &&
-    shouldAutoRecover(reviewMode(), original, request.recoveries || 0)
-  ) {
-    // Auto/Turbo: target moved is not a stop. Look again and carry on.
-    request.recoveries = (request.recoveries || 0) + 1;
-    status("Working…");
-    const text = request.text;
-    setTimeout(() => {
-      if (request?.text === text)
-        run(
-          "Carry on with this request. The target moved, so look at the screen first and re-ground it: " +
-            text,
-        );
-    }, 60);
-    return;
-  }
   if (original.startsWith("Paused · ") || original === "Cancelled")
     return end("notice", paused(tr(message)));
   end(
@@ -1004,6 +1030,7 @@ function tokenPanel() {
     provider: connection,
     model,
     reviewMode: reviewMode(),
+    build: buildInfo().label,
     geminiVoice: config.geminiVoice !== false,
     tpm: tpmState.tpm,
     tpmLimit: tpmLimitInfo(active, config, model)?.limit ?? null,
@@ -1144,7 +1171,7 @@ function settings() {
   const loginStatus = login.status();
   const connection = provider();
   return {
-    version: app.getVersion(),
+    version: buildInfo().label,
     packaged: app.isPackaged,
     automaticUpdates: config.automaticUpdates !== false,
     updatesItself: updates.installs(),
@@ -2303,18 +2330,18 @@ function finish(message, kind = "done") {
     if (
       guard.lost &&
       !here &&
-      request?.text &&
+      lastGoal &&
       shouldAutoRecover(
         reviewMode(),
         "Paused · The target changed. Ask again.",
-        request.recoveries || 0,
+        recoveries,
       )
     ) {
-      request.recoveries = (request.recoveries || 0) + 1;
+      recoveries++;
       guard.reset(numbers.active, { keepWarm: true });
       busy = waiting = false;
       status("Working…");
-      const text = request.text;
+      const text = lastGoal;
       setTimeout(
         () =>
           run("Carry on with this request. Look at the screen first: " + text),
@@ -2762,6 +2789,7 @@ function doing({ action, text }) {
       type: "Typing",
       press: "Pressing keys",
       scroll: "Scrolling",
+      drag: "Dragging",
       copy_region: "Taking a screenshot",
       record: "Recording",
     }[action] || "Working",
@@ -2960,7 +2988,10 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
     (!!resolveStep ||
       steps.some(
         ({ action }) =>
-          action.includes("click") || action === "move" || action === "scroll",
+          action.includes("click") ||
+          action === "move" ||
+          action === "scroll" ||
+          action === "drag",
       ));
   let inputDisplay = usePixels && shared();
   const area = () =>
@@ -3066,7 +3097,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
     const a = s.action;
     if (!localOnly) status(doing(s));
     if (token !== epoch) throw Error("Cancelled");
-    const pointerInput = a.includes("click") || a === "scroll";
+    const pointerInput = a.includes("click") || a === "scroll" || a === "drag";
     physical = pointerInput || ["press", "type", "move", "open"].includes(a);
     if (voice && ownPointer && driver.typing()) guard.concurrent = true;
     // Without a place, it means where the person is pointing.
@@ -3161,6 +3192,10 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
     // It arrives while the target is checked, and before any question.
     const p =
       s.x != null && (a === "move" || pointerInput) && gridPoint(bounds, s);
+    const q =
+      a === "drag" && s.x2 != null
+        ? gridPoint(bounds, { x: s.x2, y: s.y2 })
+        : null;
     const shown = ownPointer && p ? showPointer(s, p, bounds) : null;
     const before = localOnly
       ? {}
@@ -3347,6 +3382,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         checkCapture?.();
         checkDisplay();
         if (a === "scroll") return driver.scroll(s.dy);
+        if (a === "drag") return driver.drag(place, q);
         tapPointer();
         return clicking(place);
       };
@@ -3432,6 +3468,13 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       if (a === "scroll") {
         await check();
         await driver.scroll(s.dy);
+      }
+      if (a === "drag") {
+        await check();
+        await driver.drag(
+          compositor ? last : screen.dipToScreenPoint(last),
+          compositor ? q : screen.dipToScreenPoint(q),
+        );
       }
       // It arrived. Where the mouse goes now makes no difference to it.
       steering = false;
@@ -3745,7 +3788,18 @@ function connect() {
     },
     done: (message) => {
       waiting = false;
-      if (message.startsWith("Paused · ")) return stop(message);
+      if (isCapabilityRefusal(message) && lastGoal && capabilityRetries < 2) {
+        capabilityRetries++;
+        status("Working…");
+        const text = lastGoal;
+        setTimeout(
+          () => run(capabilityRetry + "\nOriginal request: " + text),
+          60,
+        );
+        return;
+      }
+      if (message.startsWith("Paused · ") || message.startsWith("Paused."))
+        return stop(message);
       // It ended without a word although a step is still missing.
       if (guard.unfinished && /^done[.!]?$/i.test(message))
         return stop("Paused · The target changed. Ask again.");
@@ -4526,7 +4580,8 @@ async function run(input, command) {
       }
       const client = connect();
       waiting = true;
-      const request = client.ask(input);
+      const goal = goalPrompt(input);
+      const request = client.ask(goal ? input + "\n\n" + goal : input);
       // Realtime starts its own epoch synchronously inside ask().
       const requestEpoch = epoch;
       await request.catch((e) => {
