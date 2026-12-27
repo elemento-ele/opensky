@@ -411,6 +411,41 @@ function tokenPanelNodes() {
             toggles(tr("Gemini voice"), "", token.geminiVoice, (on) =>
               sky.invoke("keys", "geminiVoice", { on }).then(applyPrefs),
             ),
+            h(
+              "button.token-clear",
+              {
+                title: tr("Voice"),
+                onclick: () => {
+                  const voices = ["Puck", "Charon", "Fenrir", "Kore", "Aoede"];
+                  const next =
+                    voices[
+                      (voices.indexOf(token.geminiVoiceName || "Puck") + 1) %
+                        voices.length
+                    ];
+                  sky
+                    .invoke("keys", "geminiVoiceName", { voice: next })
+                    .then(applyPrefs)
+                    .catch(fail);
+                },
+              },
+              token.geminiVoiceName || "Puck",
+            ),
+            h(
+              "button.token-clear",
+              {
+                title: tr("Clear learned"),
+                onclick: () =>
+                  sky
+                    .invoke("keys", "clearLessons", {})
+                    .then(applyPrefs)
+                    .catch(fail),
+              },
+              tr("Learned") +
+                " " +
+                (token.learnedCount || 0) +
+                " · " +
+                tr("Clear"),
+            ),
           ),
         ),
       ),

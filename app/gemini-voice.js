@@ -4,7 +4,10 @@
 // voice can fail without breaking the reply itself.
 
 const DEFAULT_TTS_MODEL = "gemini-2.5-flash-preview-tts";
-const DEFAULT_VOICE = "Kore";
+// Boy voice by default (Miko): Puck. Charon/Fenrir are other male
+// Gemini voices; the person can change it in the token panel.
+const DEFAULT_VOICE = "Puck";
+const VOICES = ["Puck", "Charon", "Fenrir", "Kore", "Aoede"];
 const MAX_SPEAK_CHARS = 500;
 
 // Secret shapes that must never be read aloud or sent for speech: provider
@@ -237,8 +240,9 @@ async function speakStream(text, options = {}, onChunk = () => {}) {
 }
 
 module.exports = {
-  DEFAULT_TTS_MODEL,
   DEFAULT_VOICE,
+  VOICES,
+  DEFAULT_TTS_MODEL,
   MAX_SPEAK_CHARS,
   shouldSpeak,
   speakText,

@@ -235,6 +235,45 @@ function planTask(text = "") {
       verify: false,
       steps: [{ action: "open", text: m[1].trim() }],
     };
+  // Browsing fast: known sites + direct paths, one local batch,
+  // address bar straight to the page, zero model rounds.
+  const sites = {
+    youtube: "youtube.com",
+    gmail: "mail.google.com",
+    github: "github.com",
+    "whatsapp web": "web.whatsapp.com",
+    instagram: "instagram.com",
+    twitter: "x.com",
+    x: "x.com",
+    chatgpt: "chatgpt.com",
+    google: "google.com",
+  };
+  m = /^(?:open|kholo|go to) (.+?)(?: kholo)?$/.exec(t);
+  if (m && sites[m[1].trim()])
+    return {
+      name: "open-site",
+      verify: false,
+      steps: [
+        { action: "open", text: "browser" },
+        { action: "press", text: "primary+l" },
+        { action: "type", text: sites[m[1].trim()] },
+        { action: "press", text: "enter" },
+      ],
+    };
+  m = /^(?:open|go to) ([a-z0-9-]+\.(?:com|in|io|net|org)(?:\/[^\s]*)?)$/.exec(
+    t,
+  );
+  if (m)
+    return {
+      name: "open-site",
+      verify: false,
+      steps: [
+        { action: "open", text: "browser" },
+        { action: "press", text: "primary+l" },
+        { action: "type", text: m[1] },
+        { action: "press", text: "enter" },
+      ],
+    };
   m = /^open ([a-z0-9-]+\.(?:com|in|io|net|org))$/.exec(t);
   if (m)
     return {

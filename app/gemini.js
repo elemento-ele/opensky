@@ -179,6 +179,7 @@ class Gemini {
       this.model,
       this.preferences,
       modelTool(this),
+      this.voiceName || "Puck",
     );
     this.rate = this.wire.rate;
     this.seen = new Set();

@@ -224,7 +224,7 @@ test("speakText posts to Gemini TTS and parses audio and usage", async () => {
   assert.equal(
     body.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig
       .voiceName,
-    "Kore",
+    "Puck",
   );
 });
 

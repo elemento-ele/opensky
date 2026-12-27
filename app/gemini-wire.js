@@ -29,7 +29,7 @@ const failure = (error) => ({
   ),
 });
 
-function google(key, model, preferences, tool = baseTool) {
+function google(key, model, preferences, tool = baseTool, voice = "Puck") {
   // Realtime audio/video streams can be reordered. For a typed command and
   // after a step, deliver the exact screen and the words together as an
   // ordered user turn.
@@ -57,6 +57,12 @@ function google(key, model, preferences, tool = baseTool) {
           // Otherwise a video frame counts for only 70 tokens, which is enough
           // to follow what happens but too blurry to hit a small button.
           mediaResolution: "MEDIA_RESOLUTION_HIGH",
+          // Boy voice by default (Puck), changeable in panel.
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: voice || "Puck" },
+            },
+          },
         },
         systemInstruction: { parts: [{ text: prompt(preferences) }] },
         inputAudioTranscription: {},

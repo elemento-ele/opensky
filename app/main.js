@@ -80,7 +80,14 @@ const { parseDictation, isRefusal } = require("./dictation");
 const { stepDelayMs, openDelayMs } = require("./continuous");
 const { pointerDelayMs, TaskTimer, typingRoute } = require("./speed");
 const { installCrashGuards, RendererRecovery } = require("./crash-guard");
-const { intentPrompt, parseSwitch, SwitchGuard } = require("./intent");
+const {
+  intentPrompt,
+  parseSwitch,
+  SwitchGuard,
+  understandIntent,
+} = require("./intent");
+const learnStore = require("./learn");
+let pendingLearn = null; // { text } waiting for the person's answer
 const switchGuard = new SwitchGuard();
 // Never auto-close: stray throws/rejections log + show in panel
 // footer, app stays alive. Only the person's own quit closes it.
@@ -1119,6 +1126,9 @@ function tokenPanel() {
     lastAction,
     lastError: guard.lastBlocker || lastError,
     geminiVoice: config.geminiVoice !== false,
+    geminiVoiceName: config.geminiVoiceName || "Puck",
+    learnedCount: learnStore.count(config.lessons),
+    learnedBytes: learnStore.bytes(config.lessons),
     tpm: tpmState.tpm,
     tpmLimit: tpmLimitInfo(active, config, model, connection)?.limit ?? null,
     tpmLimitSource:
@@ -1216,10 +1226,14 @@ function speakStatus(text, exact = false) {
   speaking = speaking
     .then(() => {
       if (generation !== speakGeneration) return null;
-      return speakStream(clean, { key, model }, (chunk) => {
-        if (generation === speakGeneration)
-          ui("speak", { pcm: chunk.pcmBase64, rate: chunk.rate });
-      });
+      return speakStream(
+        clean,
+        { key, model, voice: config.geminiVoiceName || "Puck" },
+        (chunk) => {
+          if (generation === speakGeneration)
+            ui("speak", { pcm: chunk.pcmBase64, rate: chunk.rate });
+        },
+      );
     })
     .then((result) => {
       if (!result?.ok || !result.usage || !keyId) return;
@@ -1617,6 +1631,19 @@ handle("keys", async (action, data = {}) => {
   if (action === "geminiVoice") {
     write({ ...config, geminiVoice: data.on === true });
     if (data.on !== true) stopSpeaking();
+    refreshSettings();
+    return settings();
+  }
+  if (action === "geminiVoiceName") {
+    const { VOICES } = require("./gemini-voice");
+    if (!VOICES.includes(data.voice)) throw Error("Unknown voice.");
+    write({ ...config, geminiVoiceName: data.voice });
+    refreshSettings();
+    return settings();
+  }
+  if (action === "clearLessons") {
+    pendingLearn = null;
+    write({ ...config, lessons: [] });
     refreshSettings();
     return settings();
   }
@@ -3965,6 +3992,7 @@ function connect() {
       refreshSettings();
     },
     audioEnabled: !!config.routerAudio,
+    voiceName: config.geminiVoiceName || "Puck",
     localVoice: mode === "chatgpt" && !!config.localVoice,
     language: languageCode(config.language),
     preferences: [
@@ -4815,6 +4843,44 @@ async function run(input, command) {
     // Explicitly asking again unblocks a switched-away target.
     switchGuard.reask(input);
   }
+  if (command === undefined) {
+    // Learn + remember (tiny, no screenshots): answer to our question
+    // becomes a lesson and runs now; a learned phrase applies at once;
+    // a vague request asks one friendly question instead of guessing.
+    if (pendingLearn) {
+      const taught = learnStore.learnFromAnswer(
+        config.lessons,
+        pendingLearn.text,
+        input,
+      );
+      pendingLearn = null;
+      if (taught.learned) {
+        write({ ...config, lessons: taught.lessons });
+        status("Ok dost, yaad kar liya. Ab karta hu: " + taught.apply);
+        input = taught.apply;
+        lastGoal = input;
+        request = { text: input, number: undefined };
+      }
+    } else {
+      const hit = learnStore.recall(config.lessons, "phrase", input);
+      if (hit?.value) {
+        write({ ...config, lessons: learnStore.prune(config.lessons) });
+        input = hit.value;
+        lastGoal = input;
+        request = { text: input, number: undefined };
+      } else if (
+        understandIntent(input).askFirst &&
+        /\b(wo|woh|ye|yeh|that|this|wala|wahi)\b/i.test(input) &&
+        !shortcuts.match(input, config.language)
+      ) {
+        pendingLearn = { text: input };
+        const question = learnStore.friendlyQuestion(input);
+        status(question);
+        speakStatus(question);
+        return end("reply", question);
+      }
+    }
+  }
   if (command === undefined) numbers.clear();
   const step =
     command === undefined
@@ -4918,7 +4984,23 @@ async function run(input, command) {
       }
       const client = connect();
       waiting = true;
-      const goal = [intentPrompt(input), goalPrompt(input)]
+      const learned = (config.lessons || [])
+        .slice(0, 20)
+        .map((l) =>
+          l.kind === "phrase"
+            ? `"${l.key}" means: ${l.value}`
+            : l.kind === "point" || l.kind === "button"
+              ? `${l.app || "screen"} "${l.key}" is near ${l.x},${l.y} (0-1000)`
+              : `app "${l.key}" path learned`,
+        )
+        .join("; ");
+      const goal = [
+        intentPrompt(input),
+        learned
+          ? "Learned from the person, apply without asking again: " + learned
+          : "",
+        goalPrompt(input),
+      ]
         .filter(Boolean)
         .join("\n");
       const request = client.ask(goal ? input + "\n\n" + goal : input);
