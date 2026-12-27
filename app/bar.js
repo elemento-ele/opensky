@@ -452,7 +452,14 @@ function tokenPanelNodes() {
             tr("last task") +
             " " +
             (token.lastTask.totalMs / 1000).toFixed(1) +
-            "s"
+            "s" +
+            (token.lastTask.modelWaitMs != null
+              ? " (model " +
+                (token.lastTask.modelWaitMs / 1000).toFixed(1) +
+                "s · work " +
+                ((token.lastTask.actionMs || 0) / 1000).toFixed(1) +
+                "s)"
+              : "")
           : "") +
         (token.lastAction ? " · " + token.lastAction : "") +
         (token.lastError ? " · " + token.lastError : ""),

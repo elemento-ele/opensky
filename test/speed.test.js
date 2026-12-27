@@ -50,5 +50,64 @@ test("task timer measures first action and total", () => {
   now = 1400;
   timer.action();
   now = 2600;
-  assert.deepEqual(timer.finish(), { totalMs: 1600, firstActionMs: 400 });
+  assert.deepEqual(timer.finish(), { totalMs: 1600, firstActionMs: 400, modelWaitMs: 400, actionMs: 1200 });
+});
+
+const {
+  typingRoute,
+  typingMs,
+  routeModel,
+  FrameCache,
+  planTask,
+  LocationCache,
+  liveFrameMs,
+} = require("../app/speed");
+const { instructions } = require("../app/realtime");
+
+test("long text pastes, short and multiline type", () => {
+  const long = "x".repeat(200);
+  assert.equal(typingRoute(long), "paste");
+  assert.equal(typingRoute("hello"), "keys");
+  assert.equal(typingRoute(long + "\nrm"), "keys");
+  assert.ok(typingMs(long) < typingMs(long, "keys") / 5);
+});
+test("model routing wired to available models only", () => {
+  const models = ["gemini-flash", "gemini-flash-lite"];
+  assert.equal(routeModel("open discord", models), "gemini-flash-lite");
+  assert.equal(routeModel("fix this error", models), "gemini-flash");
+  assert.equal(routeModel("open discord", []), null);
+});
+test("frame cache decodes once per frame region", () => {
+  const cache = new FrameCache(2);
+  let decodes = 0;
+  for (let i = 0; i < 8; i++) cache.get("frame-a", () => ++decodes);
+  assert.equal(decodes, 1);
+  assert.equal(cache.hits, 7);
+});
+test("common tasks plan locally, zero model rounds for steps", () => {
+  const vc = planTask("join general vc");
+  assert.equal(vc.steps.length, 4);
+  assert.equal(vc.verify, true);
+  assert.equal(planTask("search minecraft server").verify, false);
+  assert.equal(planTask("write a poem about rain"), null);
+  const { local } = require("../app/commands");
+  assert.equal(local("join general vc", "en", "win32").action, "plan");
+});
+test("learned locations recall, prompt trimmed, live frames adaptive", () => {
+  const cache = new LocationCache(2);
+  cache.learn("General VC", { x: 190, y: 420 });
+  assert.deepEqual(cache.recall("general vc"), { x: 190, y: 420 });
+  assert.ok(instructions.length < 3400, instructions.length);
+  assert.ok(liveFrameMs(true) < liveFrameMs(false));
+});
+test("timer splits model wait and work", () => {
+  let now = 0;
+  const timer = new TaskTimer(() => now);
+  timer.start();
+  now = 2000;
+  timer.action();
+  now = 2600;
+  const last = timer.finish();
+  assert.equal(last.modelWaitMs, 2000);
+  assert.equal(last.actionMs, 600);
 });

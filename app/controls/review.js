@@ -9,6 +9,8 @@ const {
 const { question } = require("./question");
 const { clickPatch } = require("./map");
 const { everywhere, onTop } = require("../visibility");
+const { FrameCache } = require("../speed");
+const regionCache = new FrameCache(8);
 
 // Compare the same patch of the proposed and current view. This catches a
 // moving target even when the app offers no usable accessibility metadata.
@@ -46,6 +48,15 @@ function around({ width, height }, { x, y }, patch) {
   };
 }
 function region(frame, step, marker, area) {
+  // Same frame compared many times per click: decode once, reuse.
+  const key =
+    frame.length + ":" + (step?.action || "") + ":" + (step?.x ?? "") +
+    "," + (step?.y ?? "") + ":" + JSON.stringify(area || null) + ":" +
+    frame.slice(-64);
+  if (marker) return regionUncached(frame, step, marker, area);
+  return regionCache.get(key, () => regionUncached(frame, step, null, area));
+}
+function regionUncached(frame, step, marker, area) {
   const image = nativeImage.createFromDataURL(frame);
   const { width, height } = image.getSize();
   if (!width || !height) throw Error("Cannot check the current screen.");

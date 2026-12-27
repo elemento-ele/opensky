@@ -46,19 +46,125 @@ class TaskTimer {
   finish() {
     if (this.startedAt == null) return this.last;
     const doneAt = this.now();
+    const totalMs = Math.round(doneAt - this.startedAt);
+    const firstActionMs =
+      this.firstActionAt == null
+        ? null
+        : Math.round(this.firstActionAt - this.startedAt);
     this.last = {
-      totalMs: Math.round(doneAt - this.startedAt),
-      firstActionMs:
-        this.firstActionAt == null
-          ? null
-          : Math.round(this.firstActionAt - this.startedAt),
+      totalMs,
+      firstActionMs,
+      // Honest split: waiting for the model vs doing the work.
+      modelWaitMs: firstActionMs,
+      actionMs: firstActionMs == null ? totalMs : totalMs - firstActionMs,
     };
     this.startedAt = null;
     this.firstActionAt = null;
     return this.last;
   }
 }
+// Long single-line text pastes in one step instead of 15ms per character
+// on Windows. Newlines stay on keys: a pasted line break can run a
+// terminal command, so that route is never taken silently.
+const pasteMinChars = 60;
+function typingRoute(text = "") {
+  const t = String(text);
+  return t.length >= pasteMinChars && !/[\r\n]/.test(t) ? "paste" : "keys";
+}
+function typingMs(text = "", route = typingRoute(text)) {
+  return route === "paste" ? 310 : [...String(text)].length * 15;
+}
+// Pick lite vs strong from the models actually available. Never invents
+// a model: returns null when the wanted tier is not in the list.
+function routeModel(text, models = []) {
+  const ids = models.map((m) => (typeof m === "string" ? m : m?.id)).filter(Boolean);
+  if (!ids.length) return null;
+  const lite = ids.find((id) => /(^|[-_ ])(lite|mini|nano|small)([-_ ]|$)/i.test(id));
+  const strong = ids.find((id) => !/(^|[-_ ])(lite|mini|nano|small)([-_ ]|$)/i.test(id));
+  return routeTask(text) === "lite" ? (lite ?? strong ?? null) : (strong ?? lite ?? null);
+}
+// Tiny LRU for decoded frame regions: guard compares the same frame
+// many times per click, decoding the full JPEG each time.
+class FrameCache {
+  constructor(max = 6) { this.max = max; this.map = new Map(); this.hits = 0; this.misses = 0; }
+  get(key, make) {
+    if (this.map.has(key)) {
+      this.hits++;
+      const value = this.map.get(key);
+      this.map.delete(key); this.map.set(key, value);
+      return value;
+    }
+    this.misses++;
+    const value = make();
+    this.map.set(key, value);
+    while (this.map.size > this.max) this.map.delete(this.map.keys().next().value);
+    return value;
+  }
+}
+// Live frames: fast while working, slow when idle, unchanged skipped by caller.
+function liveFrameMs(busy) { return busy ? 150 : 600; }
+// Whole-task plans done locally in one go: zero model rounds for the
+// steps, one verify look at the end only when the plan says so.
+function planTask(text = "") {
+  const t = String(text).trim().toLowerCase().replace(/[.!?]+$/, "");
+  let m = /^join (?:the )?(.+?) (?:vc|voice(?: channel)?)$/.exec(t);
+  if (m)
+    return {
+      name: "join-vc",
+      verify: true,
+      steps: [
+        { action: "open", text: "discord" },
+        { action: "wait", seconds: 1 },
+        { action: "press", text: "primary+k" },
+        { action: "type", text: m[1] },
+      ],
+    };
+  m = /^(?:search|google) (.+?)(?: on google)?$/.exec(t);
+  if (m && !/^(?:in|inside|discord|the)\b/.test(m[1]))
+    return {
+      name: "web-search",
+      verify: false,
+      steps: [
+        { action: "open", text: "browser" },
+        { action: "press", text: "primary+l" },
+        { action: "type", text: "google.com/search?q=" + encodeURIComponent(m[1]) },
+        { action: "press", text: "enter" },
+      ],
+    };
+  m = /^search (.+?) (?:in|on) discord$/.exec(t);
+  if (m)
+    return {
+      name: "discord-search",
+      verify: true,
+      steps: [
+        { action: "open", text: "discord" },
+        { action: "wait", seconds: 1 },
+        { action: "press", text: "primary+k" },
+        { action: "type", text: m[1] },
+      ],
+    };
+  return null;
+}
+// Learned button/channel locations: click from memory, verify once.
+class LocationCache {
+  constructor(max = 64) { this.max = max; this.map = new Map(); }
+  learn(label, point) {
+    if (!label || !point) return;
+    this.map.delete(label.toLowerCase());
+    this.map.set(label.toLowerCase(), point);
+    while (this.map.size > this.max) this.map.delete(this.map.keys().next().value);
+  }
+  recall(label) { return this.map.get(String(label).toLowerCase()) || null; }
+}
 module.exports = {
+  planTask,
+  LocationCache,
+  typingRoute,
+  typingMs,
+  pasteMinChars,
+  routeModel,
+  FrameCache,
+  liveFrameMs,
   pointerDelayMs,
   settlePollMs,
   frameEdge,

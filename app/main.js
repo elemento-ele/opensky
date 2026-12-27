@@ -78,7 +78,7 @@ const { edgeState, edgeRoutes, scrollStatus } = require("./scroll-edge");
 const { buildInfo } = require("./build-info");
 const { parseDictation, isRefusal } = require("./dictation");
 const { stepDelayMs, openDelayMs } = require("./continuous");
-const { pointerDelayMs, TaskTimer } = require("./speed");
+const { pointerDelayMs, TaskTimer, typingRoute } = require("./speed");
 const taskTimer = new TaskTimer();
 const Live = require("./realtime");
 const { Gemini } = require("./gemini");
@@ -3708,6 +3708,26 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
           await delay(250);
         },
       });
+    else if (
+      a === "type" &&
+      process.platform === "win32" &&
+      typingRoute(s.text) === "paste"
+    )
+      // Long single-line text: one paste, not 15ms per character.
+      await paste(s.text, {
+        places: [clipboard],
+        ClipboardItem,
+        signal,
+        beforeSend: async () => {
+          await check();
+          await stays?.();
+          checkCapture?.();
+        },
+        send: async () => {
+          await driver.press("primary+v", signal, target);
+          await delay(120);
+        },
+      });
     else if (a === "type" && process.platform === "win32")
       await typeWindowsText(
         s.text,
@@ -4744,6 +4764,7 @@ async function run(input, command) {
   watchEscape();
   clearTimeout(idleTimer);
   const token = epoch;
+  taskTimer.start();
   busy = true;
   waiting = false;
   ui("busy", true);
@@ -4800,7 +4821,7 @@ async function run(input, command) {
           ? await navigate(step.command)
           : step.action === "scroll" && step.edge
             ? await scrollToEdge(step, token)
-            : await act([step], true);
+            : await act(step.steps || [step], true);
       if (token === epoch) {
         shortcuts.completed(step);
         const done = tr("Done");

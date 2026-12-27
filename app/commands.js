@@ -3,6 +3,7 @@ const { parseDictation, isRefusal } = require("./dictation");
 const { shortcut } = require("./shortcuts");
 const { windowsApps } = require("./windows-apps");
 const { parseScrollCommand } = require("./autonomous");
+const { planTask } = require("./speed");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
 const programs = {
   calendar: ["Calendar", "outlookcal:"],
@@ -211,6 +212,8 @@ function local(input, language, platform = process.platform) {
     if (arrow) return { action: "press", text: arrows[arrow[1]] };
   }
   const text = spoken(input);
+  const plan = planTask(text);
+  if (plan) return { action: "plan", name: plan.name, steps: plan.steps, verify: plan.verify };
   // "Open up Safari", "open the calculator app" and "open my pictures folder".
   // "Open a new tab" is a shortcut, not an app named "a new tab".
   const early = shortcut(text, platform);
