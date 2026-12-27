@@ -66,7 +66,7 @@ class TaskTimer {
 // Long single-line text pastes in one step instead of 15ms per character
 // on Windows. Newlines stay on keys: a pasted line break can run a
 // terminal command, so that route is never taken silently.
-const pasteMinChars = 60;
+const pasteMinChars = 30;
 function typingRoute(text = "") {
   const t = String(text);
   return t.length >= pasteMinChars && !/[\r\n]/.test(t) ? "paste" : "keys";
@@ -155,11 +155,11 @@ function planTask(text = "") {
     ],
   });
   m =
-    /^(?:search|google) (?:for )?(.+?) (?:in|on|inside) discord$/.exec(t) ||
+    /^(?:search|google) (.+?) (?:in|on|inside) discord$/.exec(t) ||
     /^search (?:in|on|inside) discord (?:for )?(.+)$/.exec(t) ||
     /^search discord for (.+)$/.exec(t);
   if (m) return discordPlan(m[1]);
-  m = /^(?:search|google) (?:for )?(.+?)(?: on google)?$/.exec(t);
+  m = /^(?:search|google) (.+?)(?: on google)?$/.exec(t);
   // "search the weather" is a plain web search; only a place phrase
   // ("search in youtube ...") stays with the model, never Google.
   if (m && m[1] !== "discord" && !/^(?:in|inside)\b/.test(m[1]))
@@ -173,6 +173,35 @@ function planTask(text = "") {
           action: "type",
           text: "google.com/search?q=" + encodeURIComponent(m[1]),
         },
+        { action: "press", text: "enter" },
+      ],
+    };
+  m = /^(?:play|lagao|chalao) (.+?)(?: song| gana)?$/.exec(t);
+  if (m)
+    return {
+      name: "play-song",
+      verify: false,
+      steps: [
+        { action: "open", text: "browser" },
+        { action: "press", text: "primary+l" },
+        {
+          action: "type",
+          text:
+            "youtube.com/results?search_query=" +
+            encodeURIComponent(m[1] + " song"),
+        },
+        { action: "press", text: "enter" },
+      ],
+    };
+  m = /^open ([a-z0-9-]+\.(?:com|in|io|net|org))$/.exec(t);
+  if (m)
+    return {
+      name: "open-site",
+      verify: false,
+      steps: [
+        { action: "open", text: "browser" },
+        { action: "press", text: "primary+l" },
+        { action: "type", text: m[1] },
         { action: "press", text: "enter" },
       ],
     };

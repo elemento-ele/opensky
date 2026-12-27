@@ -79,6 +79,34 @@ const { buildInfo } = require("./build-info");
 const { parseDictation, isRefusal } = require("./dictation");
 const { stepDelayMs, openDelayMs } = require("./continuous");
 const { pointerDelayMs, TaskTimer, typingRoute } = require("./speed");
+const { installCrashGuards, RendererRecovery } = require("./crash-guard");
+const { intentPrompt } = require("./intent");
+// Never auto-close: stray throws/rejections log + show in panel
+// footer, app stays alive. Only the person's own quit closes it.
+let quitting = false;
+installCrashGuards({
+  logFile: (() => {
+    try {
+      return path.join(app.getPath("userData"), "crash.log");
+    } catch {
+      return null;
+    }
+  })(),
+  onError: (text) => {
+    try {
+      lastError = ("Recovered from error: " + text).slice(0, 160);
+    } catch {}
+  },
+});
+app.on("child-process-gone", (_event, details) => {
+  try {
+    lastError =
+      `Helper ${details?.type || "process"} stopped (${details?.reason || "unknown"}), app kept running`.slice(
+        0,
+        160,
+      );
+  } catch {}
+});
 const taskTimer = new TaskTimer();
 const Live = require("./realtime");
 const { Gemini } = require("./gemini");
@@ -420,7 +448,9 @@ const paused = (message) => ({
 });
 function problem(message) {
   const original = originals.get(message) || message;
-  lastError = String(original).replace(/^Paused · /, "").slice(0, 160);
+  lastError = String(original)
+    .replace(/^Paused · /, "")
+    .slice(0, 160);
   if (original === lostWindow || original === unsupported) {
     request = undefined;
     return end("note", tr(original));
@@ -1904,7 +1934,10 @@ function applyPresence() {
 }
 function choose(id) {
   if (id === "stop") return stop();
-  if (id === "quit") return app.quit();
+  if (id === "quit") {
+    quitting = true;
+    return app.quit();
+  }
   if (id === "updates") return checkForUpdates();
   if (id === "setup") return open();
   if (id === "access") return setup.open("access");
@@ -2478,9 +2511,7 @@ function finish(message, kind = "done") {
         tr(
           failureNote("The target changed.", {
             attempts: recoveries,
-            elapsedMs: recoveryStartedAt
-              ? Date.now() - recoveryStartedAt
-              : 0,
+            elapsedMs: recoveryStartedAt ? Date.now() - recoveryStartedAt : 0,
           }),
         ),
       );
@@ -2990,10 +3021,7 @@ function countInput() {
 async function act(steps, localOnly = false, checkCapture) {
   taskTimer.action();
   lastAction = steps
-    .map(
-      (s) =>
-        s.action + (s.x != null && s.y != null ? ` ${s.x},${s.y}` : ""),
-    )
+    .map((s) => s.action + (s.x != null && s.y != null ? ` ${s.x},${s.y}` : ""))
     .join(", ")
     .slice(0, 120);
   validate(steps);
@@ -4003,7 +4031,11 @@ function connect() {
     },
     done: (message) => {
       waiting = false;
-      if (shouldRetryRefusal(message, lastGoal) && lastGoal && capabilityRetries < 2) {
+      if (
+        shouldRetryRefusal(message, lastGoal) &&
+        lastGoal &&
+        capabilityRetries < 2
+      ) {
         capabilityRetries++;
         status("Working…");
         const text = lastGoal;
@@ -4156,7 +4188,10 @@ ipcMain.on("stop", (event, reason) => {
   stop();
 });
 ipcMain.on("quit", (event) => {
-  if (event.sender === bar?.webContents) app.quit();
+  if (event.sender === bar?.webContents) {
+    quitting = true;
+    app.quit();
+  }
 });
 ipcMain.on("hide", () => {
   stop();
@@ -4848,7 +4883,9 @@ async function run(input, command) {
       }
       const client = connect();
       waiting = true;
-      const goal = goalPrompt(input);
+      const goal = [intentPrompt(input), goalPrompt(input)]
+        .filter(Boolean)
+        .join("\n");
       const request = client.ask(goal ? input + "\n\n" + goal : input);
       // Realtime starts its own epoch synchronously inside ask().
       const requestEpoch = epoch;
@@ -4885,6 +4922,22 @@ function windowFor(file, options) {
   // breathing ring would look like "screen keeps changing" to frame
   // diffs and trigger false target-changed pauses.
   win.setContentProtection(true);
+  // Renderer/GPU/OOM crash reloads the window, never closes app.
+  const recovery = new RendererRecovery();
+  win.webContents.on("render-process-gone", (_event, details) => {
+    const delayMs = recovery.plan(details?.reason);
+    try {
+      lastError =
+        `Window crashed (${details?.reason || "unknown"}), ${delayMs == null ? "not reloading again" : "reloading"}`.slice(
+          0,
+          160,
+        );
+    } catch {}
+    if (delayMs == null || win.isDestroyed()) return;
+    setTimeout(() => {
+      if (!win.isDestroyed()) win.webContents.reload();
+    }, delayMs);
+  });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   win.loadFile(path.join(__dirname, file + ".html"));
@@ -5117,11 +5170,23 @@ else
         return choose("settings");
       visibility.showOnReady(show, voice);
     });
+    // Bar close/crash must not close the whole app. Only the
+    // person's own quit (quitting=true) really closes it.
+    bar.on("close", (event) => {
+      if (quitting) return;
+      event.preventDefault();
+      stop();
+      if (!bar.isDestroyed()) hideBar();
+    });
     bar.on("closed", () => {
+      if (!quitting) return;
       cleanup();
       app.quit();
     });
   });
+app.on("before-quit", () => {
+  quitting = true;
+});
 app.on("will-quit", () => {
   cleanup();
   globalShortcut.unregisterAll();
