@@ -71,7 +71,7 @@ const {
 } = require("./recovery");
 const {
   goalPrompt,
-  isCapabilityRefusal,
+  shouldRetryRefusal,
   capabilityRetry,
 } = require("./autonomous");
 const { buildInfo } = require("./build-info");
@@ -372,7 +372,9 @@ let request,
   recoveries = 0,
   recoveryStartedAt = 0,
   capabilityRetries = 0,
-  recoveryTimer = null;
+  recoveryTimer = null,
+  lastAction = "",
+  lastError = "";
 // A pending recovery must never resurrect after Stop or new work:
 // it is bound to the epoch that scheduled it, and Stop/new work
 // clears the handle (cancel() and a manual rememberRequest).
@@ -380,13 +382,13 @@ function clearRecoveryTimer() {
   clearTimeout(recoveryTimer);
   recoveryTimer = null;
 }
-function scheduleRecovery(text, attempt) {
+function scheduleRecovery(text, attempt, message = "") {
   clearRecoveryTimer();
   const token = epoch;
   recoveryTimer = setTimeout(() => {
     recoveryTimer = null;
     if (token === epoch && lastGoal === text)
-      run(recoveryPrompt(text, attempt));
+      run(recoveryPrompt(text, attempt, message));
   }, 60);
 }
 function rememberRequest(text, { internal = false } = {}) {
@@ -417,6 +419,7 @@ const paused = (message) => ({
 });
 function problem(message) {
   const original = originals.get(message) || message;
+  lastError = String(original).replace(/^Paused · /, "").slice(0, 160);
   if (original === lostWindow || original === unsupported) {
     request = undefined;
     return end("note", tr(original));
@@ -443,13 +446,21 @@ function problem(message) {
     // Non-blocking status only. No Paused/hint/OK card in Auto/Turbo.
     status(strategyFor(attempt).status);
     console.log("[recovery]", strategyFor(attempt).id, attempt + 1);
-    scheduleRecovery(lastGoal, attempt);
+    scheduleRecovery(lastGoal, attempt, original);
     return;
   }
   if (!pauseCardAllowed(reviewMode(), original))
     // Auto/Turbo, every strategy exhausted: honest non-blocking note.
     // Never a Paused / Need-one-hint / OK card. Ask mode cards below.
-    return end("note", tr(failureNote(original)));
+    return end(
+      "note",
+      tr(
+        failureNote(original, {
+          attempts: recoveries,
+          elapsedMs: recoveryStartedAt ? Date.now() - recoveryStartedAt : 0,
+        }),
+      ),
+    );
   if (original === needsFocus && multiple())
     return end(
       "notice",
@@ -1070,6 +1081,8 @@ function tokenPanel() {
     reviewMode: reviewMode(),
     build: buildInfo().label,
     lastTask: taskTimer.last,
+    lastAction,
+    lastError: guard.lastBlocker || lastError,
     geminiVoice: config.geminiVoice !== false,
     tpm: tpmState.tpm,
     tpmLimit: tpmLimitInfo(active, config, model, connection)?.limit ?? null,
@@ -2444,7 +2457,11 @@ function finish(message, kind = "done") {
       busy = waiting = false;
       status(strategyFor(attempt).status);
       console.log("[recovery]", strategyFor(attempt).id, attempt + 1);
-      scheduleRecovery(lastGoal, attempt);
+      scheduleRecovery(
+        lastGoal,
+        attempt,
+        "Paused · The target changed. Ask again.",
+      );
       return;
     }
     if (
@@ -2454,7 +2471,18 @@ function finish(message, kind = "done") {
     ) {
       // Exhausted in Auto/Turbo: non-blocking note, never a card.
       guard.reset(numbers.active, { keepWarm: true });
-      return end("note", tr(failureNote("The target changed.")));
+      lastError = "The target changed.";
+      return end(
+        "note",
+        tr(
+          failureNote("The target changed.", {
+            attempts: recoveries,
+            elapsedMs: recoveryStartedAt
+              ? Date.now() - recoveryStartedAt
+              : 0,
+          }),
+        ),
+      );
     }
   } else if (guard.unverifiedLaunch) {
     kind = "note";
@@ -2959,6 +2987,13 @@ function countInput() {
 }
 async function act(steps, localOnly = false, checkCapture) {
   taskTimer.action();
+  lastAction = steps
+    .map(
+      (s) =>
+        s.action + (s.x != null && s.y != null ? ` ${s.x},${s.y}` : ""),
+    )
+    .join(", ")
+    .slice(0, 120);
   validate(steps);
   if (!steps.every((s) => ["label", "line", "box", "wait"].includes(s.action)))
     acted = true;
@@ -3944,7 +3979,7 @@ function connect() {
     },
     done: (message) => {
       waiting = false;
-      if (isCapabilityRefusal(message) && lastGoal && capabilityRetries < 2) {
+      if (shouldRetryRefusal(message, lastGoal) && lastGoal && capabilityRetries < 2) {
         capabilityRetries++;
         status("Working…");
         const text = lastGoal;

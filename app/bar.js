@@ -453,7 +453,9 @@ function tokenPanelNodes() {
             " " +
             (token.lastTask.totalMs / 1000).toFixed(1) +
             "s"
-          : ""),
+          : "") +
+        (token.lastAction ? " · " + token.lastAction : "") +
+        (token.lastError ? " · " + token.lastError : ""),
     ),
     ...token.switches.map((entry) =>
       h(

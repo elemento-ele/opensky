@@ -14,7 +14,7 @@ const {
 const { matchLabel, readWords } = require("./pointing");
 const { isLoud } = require("./speech");
 const { parseDictation, isRefusal } = require("./dictation");
-const { isCapabilityRefusal, capabilityRetry } = require("./autonomous");
+const { shouldRetryRefusal, capabilityRetry } = require("./autonomous");
 const {
   google,
   router,
@@ -638,7 +638,7 @@ class Gemini {
       // "Not able to scroll in Discord" is never accepted: send it back
       // once with the routes and let it do the task.
       if (
-        isCapabilityRefusal(reply) &&
+        shouldRetryRefusal(reply, turn.heard?.trim() || turn.asked || "") &&
         turn.asked &&
         (turn.capabilityRetries || 0) < 2
       ) {

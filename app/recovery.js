@@ -21,6 +21,9 @@ const NEVER =
 // long before giving up. Attempt cap is only a runaway guard.
 const RECOVERY_BUDGET_MS = 120_000;
 const MAX_RECOVERIES = 60;
+// Slow model replies must not burn the whole budget in two or three
+// tries: at least this many routes run, however long they take.
+const MIN_RECOVERIES = 8;
 
 // Each retry must do something different, not repeat the same click.
 const STRATEGIES = [
@@ -73,11 +76,16 @@ function shouldResetRecovery({ clean, lastGoal, internal } = {}) {
   return !internal || clean !== lastGoal;
 }
 function shouldAutoRecover(reviewMode, message, attempts = 0, elapsedMs = 0) {
+  const text = String(message?.message || message || "");
   return (
     modeName(reviewMode) !== "ask" &&
     attempts < MAX_RECOVERIES &&
-    elapsedMs < RECOVERY_BUDGET_MS &&
-    isRecoverablePause(message)
+    (elapsedMs < RECOVERY_BUDGET_MS || attempts < MIN_RECOVERIES) &&
+    !NEVER.test(text) &&
+    // Unconfirmed actions recover too, but only to inspect the result
+    // and take a different route. The prompt forbids repeating the
+    // step, and the guard still blocks the same attempt in-session.
+    (isRecoverablePause(message) || isUnconfirmedPause(message))
   );
 }
 // Blocking cards (Paused / Need one hint / OK) may only show in Ask
@@ -92,26 +100,28 @@ function pauseCardAllowed(reviewMode, message) {
 const stuckQuestion =
   "The screen keeps changing and I could not finish after several tries. What should I click or read next?";
 // Non-blocking end note after every strategy is exhausted.
-const failureNote = (message) =>
-  isUnconfirmedPause(message)
-    ? "Could not confirm the last action, so it was not repeated. " +
-      "Check the screen before asking again. Last blocker: " +
-      String(message?.message || message)
-        .replace(/^Paused · /, "")
-        .slice(0, 160)
-    : "Could not finish: the screen kept changing and every route was tried (" +
-      STRATEGIES.map((s) => s.id).join(", ") +
-      "). Last blocker: " +
-      String(message?.message || message || "screen kept changing")
-        .replace(/^Paused · /, "")
-        .slice(0, 160);
-function recoveryPrompt(goal, attempt = 0) {
+const failureNote = (message, { attempts = 0, elapsedMs = 0 } = {}) => {
+  const blocker = String(message?.message || message || "unknown blocker")
+    .replace(/^Paused · /, "")
+    .slice(0, 160);
+  const tries = attempts ? ` after ${attempts} tries` : "";
+  const took = elapsedMs ? ` over ${Math.round(elapsedMs / 1000)}s` : "";
+  const routes = STRATEGIES.map((s) => s.id).join(", ");
+  return isUnconfirmedPause(message)
+    ? `Stopped${tries}${took}: could not confirm the last action, so it was not repeated. Last blocker: ${blocker} Routes tried: ${routes}.`
+    : `Stopped${tries}${took}. Last blocker: ${blocker} Routes tried: ${routes}.`;
+};
+function recoveryPrompt(goal, attempt = 0, message = "") {
   const strategy = strategyFor(attempt);
+  const inspect = isUnconfirmedPause(message)
+    ? " The last action may already have been sent but its effect was not confirmed. Inspect the new screen first, do not repeat that click or typing, and finish by a different route (keyboard, search, scroll or another control) if it did not work."
+    : "";
   return (
     "Carry on with this request. Recovery strategy " +
     strategy.id +
     ": " +
     strategy.prompt +
+    inspect +
     " Request: " +
     goal
   );
@@ -164,5 +174,6 @@ module.exports = {
   isSettled,
   SETTLE_RATIO,
   MAX_RECOVERIES,
+  MIN_RECOVERIES,
   RECOVERY_BUDGET_MS,
 };

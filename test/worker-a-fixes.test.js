@@ -43,8 +43,11 @@ test("recovery never repeats unconfirmed actions, no Paused card in Auto", () =>
     "Paused · That action had no visible effect.",
   ]) {
     assert.equal(isRecoverablePause(message), false, message);
-    assert.equal(shouldAutoRecover("matters", message, 0, 0), false, message);
-    assert.equal(shouldAutoRecover("never", message, 0, 0), false, message);
+    // Inspect-recovery: carry on by a different route, never repeat
+    // the unconfirmed step (prompt forbids it, guard blocks it).
+    assert.equal(shouldAutoRecover("matters", message, 0, 0), true, message);
+    assert.equal(shouldAutoRecover("never", message, 0, 0), true, message);
+    assert.equal(shouldAutoRecover("all", message, 0, 0), false, message);
     // Auto/Turbo still get no blocking Paused card: a note instead.
     assert.equal(pauseCardAllowed("matters", message), false, message);
     assert.equal(pauseCardAllowed("never", message), false, message);

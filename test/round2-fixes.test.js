@@ -17,7 +17,9 @@ test("Auto/Turbo recover target-changed, Ask and takeover do not", () => {
   assert.equal(shouldAutoRecover("matters", msg, 0), true);
   assert.equal(shouldAutoRecover("never", msg, 2), true);
   assert.equal(shouldAutoRecover("matters", msg, 5, 1000), true); // time-based budget, not 5 tries
-  assert.equal(shouldAutoRecover("matters", msg, 5, 120000), false);
+  // minimum routes: slow replies do not burn budget in few tries
+  assert.equal(shouldAutoRecover("matters", msg, 5, 120000), true);
+  assert.equal(shouldAutoRecover("matters", msg, 8, 120000), false);
   assert.equal(shouldAutoRecover("all", msg, 0), false);
   assert.equal(
     shouldAutoRecover("never", "Paused · You took control", 0),

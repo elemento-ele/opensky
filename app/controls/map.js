@@ -199,7 +199,16 @@ function findLabel(items, { label, button }) {
       );
     return fullName === query || fullName + " " + role === query;
   });
-  return only(matches);
+  if (matches.length) return only(matches);
+  // Literal named text inside a longer control name, any language:
+  // "gadha" must find "gadha chor" (whole word, not a fragment).
+  const word = new RegExp(
+    "(?<![\\p{L}\\p{N}])" +
+      query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") +
+      "(?![\\p{L}\\p{N}])",
+    "iu",
+  );
+  return only(items.filter(({ name }) => word.test(name.toLowerCase())));
 }
 module.exports = {
   clickPatch,

@@ -63,7 +63,7 @@ test("strategy rotation: every retry a different route", () => {
     assert.match(prompt, /read Discord/);
     assert.equal(strategyFor(i).status, "Screen moving, retrying…");
   }
-  assert.match(failureNote("Paused · The target changed."), /every route/);
+  assert.match(failureNote("Paused · The target changed."), /Routes tried/);
   assert.doesNotMatch(failureNote("x"), /Need one hint|OK/);
 });
 

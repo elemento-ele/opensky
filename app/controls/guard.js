@@ -921,12 +921,32 @@ class Guard {
       const items = await (observation.map ??= this.map());
       signal.throwIfAborted();
       const verified = verifyClick(step, items);
-      if (!verified.ok) redrawn(step);
+      if (!verified.ok) {
+        // Auto/Turbo: a label the accessibility tree cannot confirm
+        // (Discord, canvas, games) must not swallow an ordinary click
+        // the model aimed from the picture. Snap if a control is near,
+        // else click the model's point. Risky labels/effects and Ask
+        // mode keep the old send-nothing behaviour.
+        const auto = modeName(this.reviewMode()) !== "ask";
+        const risky =
+          named(step.text) ||
+          ["pay", "delete", "send", "move", "agree", "run", "record"].includes(
+            step.effect,
+          );
+        if (!auto || risky) redrawn(step);
+        const snapped = snapClick(step, items);
+        if (snapped.item) {
+          step.x = snapped.step.x;
+          step.y = snapped.step.y;
+          item = snapped.item;
+        }
+        this.lastBlocker = `label ${verified.reason || "unverified"}; clicked model point in Auto/Turbo`;
+      }
       if (verified.corrected) {
         step.x = verified.step.x;
         step.y = verified.step.y;
         item = hit(items, step.x, step.y) ?? verified.item ?? item;
-      } else if (!verified.item) {
+      } else if (verified.ok && !verified.item) {
         const snapped = snapClick(step, items);
         if (snapped.item) {
           step.x = snapped.step.x;
@@ -1119,8 +1139,27 @@ class Guard {
       if (same === null) looks = 1;
       if (!--looks) {
         if (await this.painted(before, step)) break;
-        if (!(await this.watchPlace(before, step, area)))
+        if (!(await this.watchPlace(before, step, area))) {
+          // Auto/Turbo ordinary click on a lively screen (Discord,
+          // video, animation): the patch will never match, so waiting
+          // only loops into "could not finish" with no click sent.
+          // Click the model's point; risky kinds keep the old gate.
+          const auto = modeName(this.reviewMode()) !== "ask";
+          const ordinary =
+            click &&
+            (kind === null || kind === "unknown") &&
+            !named(step.text) &&
+            // Only a click naming its target: an unlabelled point on a
+            // changed patch still re-grounds, as before.
+            typeof step.text === "string" &&
+            step.text.trim();
+          if (auto && ordinary) {
+            this.lastBlocker =
+              "screen patch kept changing; clicked model point in Auto/Turbo";
+            break;
+          }
           redrawn(step, area, !!before.place?.movement);
+        }
         // Everything above counts again after that. Something can pass right
         // over the place, such as snow, so look a few times.
         looks = 4;
@@ -1538,7 +1577,22 @@ class Guard {
           fine = await this.lively(before, step, again);
           if (fine !== false) break;
         }
-        if (!fine) redrawn(step, null, !!before.place?.movement);
+        if (!fine) {
+          // Cursor already at the target: hover/own-pointer changed
+          // the patch, but an ordinary labelled click in Auto/Turbo
+          // must still dispatch, not stop at the recheck gate.
+          const auto = modeName(this.reviewMode()) !== "ask";
+          const ordinary =
+            step.action.includes("click") &&
+            !named(step.text) &&
+            typeof step.text === "string" &&
+            step.text.trim() &&
+            (!target || same === true);
+          if (!auto || !ordinary)
+            redrawn(step, null, !!before.place?.movement);
+          this.lastBlocker =
+            "cursor at target, patch changed; clicked in Auto/Turbo";
+        }
       }
     }
     if (before.focus) {

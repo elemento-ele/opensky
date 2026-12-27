@@ -102,15 +102,15 @@
    to movePointer so the first fade cannot move it to the window origin. */
 .pointer {
   animation: pointer-fade var(--motion-quick) var(--ease-out);
-  filter: drop-shadow(0 0 7px var(--color-glow))
-    drop-shadow(0 0 18px var(--color-glow));
-  height: 34px;
+  filter: drop-shadow(0 0 2px var(--color-glow));
+  height: 14px;
   left: 0;
-  margin: -2px 0 0 -16px;
+  margin: -1px 0 0 -7px;
+  pointer-events: none;
   position: absolute;
   top: 0;
   transition: transform var(--motion-quick) var(--ease-out);
-  width: 34px;
+  width: 14px;
 }
 .pointer.slow {
   transition-duration: var(--motion-arrive);
@@ -119,13 +119,13 @@
   overflow: visible;
   transform: rotate(-38deg);
   transform-origin: 50% 20%;
-  width: 34px;
+  width: 14px;
 }
 /* The outer edge of the curved peak is at (68.43, 23.23) in the SVG.
-   Rotate and press around that same point in the 34px drawing. */
+   Rotate and press around that same point in the 14px drawing. */
 .windows .pointer {
-  --tip-x: 18.81px;
-  --tip-y: 1.076px;
+  --tip-x: 7.74px;
+  --tip-y: 0.44px;
   margin: calc(-1 * var(--tip-y)) 0 0 calc(-1 * var(--tip-x));
 }
 .windows .pointer svg {

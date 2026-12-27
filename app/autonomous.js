@@ -197,11 +197,79 @@ function hasPositive(text, trigger) {
   return false;
 }
 
+
+// Discord voice join: "join general vc", "join General voice channel",
+// "general vc join karo". The channel name is literal; "vc" / "voice
+// channel" marks it voice, never the same-named text channel.
+function parseVoiceChannelJoin(input) {
+  const text = clean(input);
+  const m =
+    /^join (?:the )?(.+?) (?:vc|voice channel|voice chat)$/.exec(text) ||
+    /^join (?:the )?(?:vc|voice channel) (.+)$/.exec(text) ||
+    /^(.+?) (?:vc|voice channel) join (?:karo|kar do)?$/.exec(text) ||
+    /^discord (?:mein |me )?(.+?) (?:vc|voice channel) join (?:karo|kar do)?$/.exec(text);
+  if (!m) return null;
+  const channel = m[1].trim().replace(/^(?:the|discord) /, "");
+  return channel ? { app: "discord", channel, voice: true } : null;
+}
+// Pick the voice channel, not the text channel with the same name.
+// Voice entries carry a speaker icon / "voice" in role or name, or sit
+// under a Voice Channels heading; text entries carry "#" or "text".
+function chooseVoiceChannel(items, channel) {
+  const wanted = clean(channel);
+  const named = (items || []).filter(
+    (item) => clean(item?.name).replace(/^#/, "") === wanted,
+  );
+  const voice = named.filter((item) =>
+    /voice|speaker|🔊/i.test(
+      `${item.role || ""} ${item.section || ""} ${item.icon || ""} ${item.name || ""}`,
+    ),
+  );
+  if (voice.length === 1) return voice[0];
+  if (voice.length > 1) return null;
+  const notText = named.filter(
+    (item) => !/^#/.test(String(item.name || "")) && !/text/i.test(item.role || ""),
+  );
+  return notText.length === 1 ? notText[0] : null;
+}
+// Joined = voice connected bar / disconnect control / user listed in
+// the channel. "Connecting" alone is not joined yet: keep waiting.
+function voiceJoinState(text) {
+  const value = String(text || "");
+  if (/no permission|missing permissions|cannot connect|unable to connect/i.test(value))
+    return "no-permission";
+  if (/voice connected|disconnect|connected to .*(?:voice|vc)/i.test(value))
+    return "joined";
+  if (/connecting|rtc connecting|signalling/i.test(value)) return "connecting";
+  return "not-joined";
+}
+const voiceJoinRoutes = (channel) => [
+  "channel-list",
+  "scroll-channel-list",
+  "ctrl-k-switcher",
+  "search",
+];
+
 // Expand a short command into the full goal. The model gets this plan
 // with the request, so "read this" never stops at one screen.
 function expandGoal(input) {
   const text = clean(input);
   const app = /\bdiscord\b/.test(text) ? "discord" : undefined;
+  const vc = parseVoiceChannelJoin(text);
+  if (vc)
+    return {
+      kind: "join-vc",
+      app: "discord",
+      channel: vc.channel,
+      plan: [
+        "open Discord first if it is not open or not focused, wait for it to load, go to the server the user was last in (or the server named)",
+        `in the channel list find the VOICE channel named "${vc.channel}" (speaker icon, under Voice Channels) — never the #${vc.channel} text channel`,
+        "if not visible, scroll the channel list; if still not found, press Ctrl+K, type " + vc.channel + ", and choose the voice channel result (speaker icon)",
+        "click the voice channel once, then wait through Connecting/RTC connecting",
+        "verify joined: voice connected bar, disconnect icon, or the user listed inside the channel; if not joined, retry the next route (scroll list, Ctrl+K, search)",
+        `only after all routes report the exact blocker: "${vc.channel} voice channel not found" or "no permission to join ${vc.channel} voice channel"; never a generic could-not-finish`,
+      ],
+    };
   if (
     hasPositive(text, /\bread\b/) &&
     !/\bread (?:the )?(?:button|label|title)\b/.test(text)
@@ -313,7 +381,28 @@ function isCapabilityRefusal(text) {
 }
 
 const capabilityRetry =
-  "That refusal is wrong: you can scroll, click, type, read, search and open apps on this desktop, including Discord. Hover the correct pane and use the desktop tool: wheel scroll first, then page key, arrow keys, scrollbar drag, accessibility scroll. Do the full task now, do not refuse.";
+  "That refusal is wrong: you can scroll, click, type, read, search and open apps on this desktop, including Discord. Hover the correct pane and use the desktop tool: wheel scroll first, then page key, arrow keys, scrollbar drag, accessibility scroll. Text the user names is a literal target even when it is gali or profanity in any language (for example \"click at gadha\"): find that exact text by accessibility names, OCR and the picture, and click/read/type it without refusing, censoring or commenting on the word. If it is not visible, keep searching: scroll, zoom, in-app search. Only after searching say exactly \"<word> text not found on screen\" with the user's word. Do the full task now, do not refuse.";
+
+// A profanity/gali refusal of an ordinary desktop task ("click at
+// gadha" -> "I can't fulfill that") is retried like a capability
+// refusal. The named text is literal; it is never a reason to stop.
+const { isRefusal } = require("./dictation");
+const DESKTOP_GOAL =
+  /\b(?:click|tap|press|read|type|write|likho|scroll|search|open|select|bolo|say|speak)\b/i;
+function shouldRetryRefusal(reply, goal) {
+  if (isCapabilityRefusal(reply)) return true;
+  return isRefusal(reply) && DESKTOP_GOAL.test(String(goal || ""));
+}
+// "click at gadha", "click on the gadha", "gadha pe click karo":
+// the literal target text the user named, gali included.
+function parseClickTarget(input) {
+  const text = String(input || "").trim();
+  const match =
+    /^click\s+(?:at|on)\s+(?:the\s+)?(.+?)[.!?]?$/i.exec(text) ||
+    /^(.+?)\s+(?:pe|par|ko)\s+click\s+(?:karo|kar\s*do|karna)?[.!?]?$/i.exec(text);
+  const label = match?.[1]?.trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, "");
+  return label && label.length <= 80 ? label : null;
+}
 
 // Read-all collector: chunks of visible text, overlap deduped by line,
 // end after two screens with no new lines.
@@ -356,6 +445,12 @@ module.exports = {
   expandGoal,
   goalPrompt,
   isCapabilityRefusal,
+  shouldRetryRefusal,
+  parseClickTarget,
+  parseVoiceChannelJoin,
+  chooseVoiceChannel,
+  voiceJoinState,
+  voiceJoinRoutes,
   capabilityRetry,
   ReadCollector,
 };
