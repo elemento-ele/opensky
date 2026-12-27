@@ -372,10 +372,13 @@ test("practice is announced and reachable by Tab without submitting a command", 
   get("settings").hidden = false;
   assert.equal(tab(gear), false);
   get("settings").hidden = true;
-  assert.equal(tab(gear), true);
+  // Bar order is prompt, gear, token ring, go: with go hidden the token
+  // ring is the last button, so Tab crosses to practice only from there.
+  assert.equal(tab(gear), false);
+  assert.equal(tab(get("token-ring")), true);
   assert.equal(tab(input, { shiftKey: true }), true);
   await ui("focus", "last");
-  assert.equal(active(), gear);
+  assert.equal(active(), get("token-ring"));
   get("go").hidden = false;
   assert.equal(tab(gear), false);
   assert.equal(tab(get("go")), true);
