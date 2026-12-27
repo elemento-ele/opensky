@@ -23,6 +23,10 @@ jobs:
           cache: npm
       - run: node scripts/check-lockfile.js
       - run: npm ci --ignore-scripts
+      - name: Stamp build marker
+        shell: bash
+        run: |
+          node -e "const fs=require('fs');const v=require('./package.json').version;fs.writeFileSync('app/build-info.json',JSON.stringify({version:v,sha:process.env.GITHUB_SHA,date:new Date().toISOString().slice(0,10)}))"
       - run: npm run servers
       - run: npx electron-builder --win zip --x64 --publish never --config.win.signAndEditExecutable=false
       - name: Publish pre-release asset
