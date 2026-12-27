@@ -1,41 +1,143 @@
-// Auto/Turbo recovery: a moved target is a reason to look again, not to
-// stop and ask. Every "Paused" path is recoverable in Auto/Turbo except
-// the person taking control, cancelling, or another action pending.
-// Round 2 missed: voice requests with no request.text, the needsFocus
-// branch running before recovery, and Gemini/chat "Paused. Ask to
-// continue." / repeated / taking-a-while messages not matching.
+// Auto/Turbo recovery: a moved target or a changing screen is a reason
+// to look again with a different strategy, never to stop with a card.
+// Miko's screenshot: the old 5-retry budget ran out in seconds on an
+// animated screen and showed a blocking "Need one hint" OK card. Now
+// recovery is time-based (at least 2 minutes of routes), each retry
+// uses a different strategy, and exhaustion ends with a non-blocking
+// note in the bar. Ask mode keeps its card. Stop/takeover and hard-stop
+// risky approvals are untouched (NEVER list).
 const { modeName } = require("./permission-mode");
 
 const RECOVERABLE =
-  /paused|target changed|waiting for a new screen|click the window|display changed|pointer moved off target|no visible effect|no current screen|confirm this button|duplicate|taking a while|ask to continue|repeated action/i;
+  /paused|target changed|screen (keeps )?changing|waiting for a new screen|click the window|display changed|pointer moved off target|no visible effect|no current screen|confirm this button|duplicate|taking a while|ask to continue|repeated action|stale/i;
 const NEVER =
   /you took control|you took over|cancelled|another action is pending|password|credential/i;
-const MAX_RECOVERIES = 5;
+// Time-based budget: keep trying different routes for at least this
+// long before giving up. Attempt cap is only a runaway guard.
+const RECOVERY_BUDGET_MS = 120_000;
+const MAX_RECOVERIES = 60;
+
+// Each retry must do something different, not repeat the same click.
+const STRATEGIES = [
+  {
+    id: "settle",
+    status: "Screen moving, retrying…",
+    prompt:
+      "Wait for the screen to settle, freeze the target from the last stable frame, then continue. Ignore video, animation, blinking cursors and clocks; they do not mean the target moved.",
+  },
+  {
+    id: "active-window",
+    status: "Screen moving, retrying…",
+    prompt:
+      "Shrink attention to the active window or pane only. Ignore everything outside it, including animated wallpaper and other windows, then continue.",
+  },
+  {
+    id: "accessibility-ocr",
+    status: "Screen moving, retrying…",
+    prompt:
+      "Use accessibility control names and OCR text instead of screenshot pixels to find the target, then continue.",
+  },
+  {
+    id: "keyboard",
+    status: "Screen moving, retrying…",
+    prompt:
+      "Use keyboard navigation instead of clicking: Tab, arrows, Enter, Escape, or the app shortcut for this goal, then continue.",
+  },
+  {
+    id: "search-scroll-zoom",
+    status: "Screen moving, retrying…",
+    prompt:
+      "Use in-app search, scroll to the target, or zoom out/in so the target is stable and visible, then continue.",
+  },
+];
+const strategyFor = (attempt = 0) =>
+  STRATEGIES[Math.abs(attempt) % STRATEGIES.length];
 
 function isRecoverablePause(message) {
   const text = String(message?.message || message || "");
   return RECOVERABLE.test(text) && !NEVER.test(text);
 }
-function shouldAutoRecover(reviewMode, message, attempts = 0) {
+function shouldAutoRecover(reviewMode, message, attempts = 0, elapsedMs = 0) {
   return (
     modeName(reviewMode) !== "ask" &&
     attempts < MAX_RECOVERIES &&
+    elapsedMs < RECOVERY_BUDGET_MS &&
     isRecoverablePause(message)
   );
 }
-// The generic Paused card may only show in Ask mode, or for takeover.
-// In Auto/Turbo a recoverable pause must recover or, when retries are
-// exhausted, ask one clear question instead.
+// Blocking cards (Paused / Need one hint / OK) may only show in Ask
+// mode, or for takeover. In Auto/Turbo a recoverable problem recovers
+// or ends as a non-blocking bar note — never a card.
 function pauseCardAllowed(reviewMode, message) {
   if (modeName(reviewMode) === "ask") return true;
   return !isRecoverablePause(message);
 }
 const stuckQuestion =
   "The screen keeps changing and I could not finish after several tries. What should I click or read next?";
+// Non-blocking end note after every strategy is exhausted.
+const failureNote = (message) =>
+  "Could not finish: the screen kept changing and every route was tried (" +
+  STRATEGIES.map((s) => s.id).join(", ") +
+  "). Last blocker: " +
+  String(message?.message || message || "screen kept changing")
+    .replace(/^Paused · /, "")
+    .slice(0, 160);
+function recoveryPrompt(goal, attempt = 0) {
+  const strategy = strategyFor(attempt);
+  return (
+    "Carry on with this request. Recovery strategy " +
+    strategy.id +
+    ": " +
+    strategy.prompt +
+    " Request: " +
+    goal
+  );
+}
+
+// Frame diff that ignores our own overlay and small animated regions.
+// a/b are grayscale byte arrays (one byte per pixel), row-major.
+// exclude: [{x,y,w,h}] rects in pixels (own bar/panel overlay).
+// Returns the fraction of counted pixels that changed beyond `level`.
+// A video corner or blinking caret stays under the settle threshold;
+// a real target move changes a large share of the counted area.
+function frameDiffRatio(
+  a,
+  b,
+  { width, height, exclude = [], level = 28 } = {},
+) {
+  if (!a || !b || a.length !== b.length || !width || !height) return 1;
+  const excluded = (x, y) =>
+    exclude.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+  let changed = 0,
+    counted = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = i % width,
+      y = Math.floor(i / width);
+    if (excluded(x, y)) continue;
+    counted++;
+    if (Math.abs(a[i] - b[i]) > level) changed++;
+  }
+  return counted ? changed / counted : 0;
+}
+// Settled = under 2% of counted pixels changed. Animated wallpaper,
+// video corners, clocks and carets live under this; a moved window or
+// new page does not.
+const SETTLE_RATIO = 0.02;
+const isSettled = (a, b, options) =>
+  frameDiffRatio(a, b, options) < SETTLE_RATIO;
+
 module.exports = {
   isRecoverablePause,
   shouldAutoRecover,
   pauseCardAllowed,
   stuckQuestion,
+  failureNote,
+  recoveryPrompt,
+  strategyFor,
+  STRATEGIES,
+  frameDiffRatio,
+  isSettled,
+  SETTLE_RATIO,
   MAX_RECOVERIES,
+  RECOVERY_BUDGET_MS,
 };

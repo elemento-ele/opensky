@@ -68,7 +68,9 @@ const { contextSizeFor, tpmLimitInfo } = require("./model-catalog");
 const {
   shouldAutoRecover,
   pauseCardAllowed,
-  stuckQuestion,
+  failureNote,
+  recoveryPrompt,
+  strategyFor,
 } = require("./recovery");
 const {
   goalPrompt,
@@ -371,13 +373,15 @@ let request,
   acted = false,
   lastGoal = "",
   recoveries = 0,
+  recoveryStartedAt = 0,
   capabilityRetries = 0;
 function rememberRequest(text) {
   const clean = String(text || "").replace(
     /^Carry on with this request\.[^:]*:\s*/,
     "",
   );
-  if (clean && clean !== lastGoal) recoveries = capabilityRetries = 0;
+  if (clean && clean !== lastGoal)
+    recoveries = capabilityRetries = recoveryStartedAt = 0;
   if (clean) lastGoal = clean;
   request = {
     text,
@@ -404,28 +408,30 @@ function problem(message) {
     return end("paused", tr("Paused. You took over."));
   // Auto/Turbo: EVERY recoverable pause recovers, including voice
   // requests with no request.text and the needsFocus case below.
-  if (shouldAutoRecover(reviewMode(), original, recoveries) && lastGoal) {
-    recoveries++;
-    status("Working…");
+  if (!recoveryStartedAt) recoveryStartedAt = Date.now();
+  if (
+    shouldAutoRecover(
+      reviewMode(),
+      original,
+      recoveries,
+      Date.now() - recoveryStartedAt,
+    ) &&
+    lastGoal
+  ) {
+    const attempt = recoveries++;
+    // Non-blocking status only. No Paused/hint/OK card in Auto/Turbo.
+    status(strategyFor(attempt).status);
+    console.log("[recovery]", strategyFor(attempt).id, attempt + 1);
     const text = lastGoal;
     setTimeout(() => {
-      if (lastGoal === text)
-        run(
-          "Carry on with this request. The target moved, so look at the screen first and re-ground it: " +
-            text,
-        );
+      if (lastGoal === text) run(recoveryPrompt(text, attempt));
     }, 60);
     return;
   }
-  if (
-    !pauseCardAllowed(reviewMode(), original) &&
-    original.startsWith("Paused")
-  )
-    return end("notice", {
-      title: tr("Need one hint"),
-      text: tr(stuckQuestion),
-      right: { label: tr("OK"), act: "dismiss" },
-    });
+  if (!pauseCardAllowed(reviewMode(), original))
+    // Auto/Turbo, every strategy exhausted: honest non-blocking note.
+    // Never a Paused / Need-one-hint / OK card. Ask mode cards below.
+    return end("note", tr(failureNote(original)));
   if (original === needsFocus && multiple())
     return end(
       "notice",
@@ -2339,19 +2345,27 @@ function finish(message, kind = "done") {
         reviewMode(),
         "Paused · The target changed. Ask again.",
         recoveries,
+        recoveryStartedAt ? Date.now() - recoveryStartedAt : 0,
       )
     ) {
-      recoveries++;
+      if (!recoveryStartedAt) recoveryStartedAt = Date.now();
+      const attempt = recoveries++;
       guard.reset(numbers.active, { keepWarm: true });
       busy = waiting = false;
-      status("Working…");
+      status(strategyFor(attempt).status);
+      console.log("[recovery]", strategyFor(attempt).id, attempt + 1);
       const text = lastGoal;
-      setTimeout(
-        () =>
-          run("Carry on with this request. Look at the screen first: " + text),
-        60,
-      );
+      setTimeout(() => run(recoveryPrompt(text, attempt)), 60);
       return;
+    }
+    if (
+      guard.lost &&
+      !here &&
+      !pauseCardAllowed(reviewMode(), "Paused · The target changed. Ask again.")
+    ) {
+      // Exhausted in Auto/Turbo: non-blocking note, never a card.
+      guard.reset(numbers.active, { keepWarm: true });
+      return end("note", tr(failureNote("The target changed.")));
     }
   } else if (guard.unverifiedLaunch) {
     kind = "note";
@@ -4618,6 +4632,10 @@ function windowFor(file, options) {
   });
   onTop(win);
   everywhere(win);
+  // Own bar/overlay must not appear in screenshots: its status text and
+  // breathing ring would look like "screen keeps changing" to frame
+  // diffs and trigger false target-changed pauses.
+  win.setContentProtection(true);
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   win.loadFile(path.join(__dirname, file + ".html"));
