@@ -1,0 +1,46 @@
+name: Windows test release
+
+on:
+  push:
+    branches: [token-multi-key]
+    paths: [".github/workflows/windows-test-release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-zip:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: token-multi-key
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: node scripts/check-lockfile.js
+      - run: npm ci --ignore-scripts
+      - run: npm run servers
+      - run: npx electron-builder --win zip --x64 --publish never --config.win.signAndEditExecutable=false
+      - name: Publish pre-release asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls dist
+          zip=$(ls dist/Opensky-*-win-x64.zip | head -1)
+          cp "$zip" Opensky-token-multi-key-win-x64.zip
+          tag=token-multi-key-v0.9.18-test
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" Opensky-token-multi-key-win-x64.zip --clobber
+          else
+            gh release create "$tag" Opensky-token-multi-key-win-x64.zip \
+              --target token-multi-key \
+              --title "Opensky token + multi-key test build" \
+              --notes "Windows x64 test build from branch token-multi-key. Token ring, multi-key auto-switch, approved wide panel UI. Unsigned build, SmartScreen may warn. Unzip and run Opensky.exe." \
+              --prerelease
+          fi
