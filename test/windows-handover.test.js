@@ -11,7 +11,11 @@ const { createKeys } = require("../app/controls/windows");
 const visibility = require("../app/visibility");
 const { Subscription } = require("../app/codex");
 const { Gemini } = require("../app/gemini");
-const { windowsApps, openWindowsApp } = require("../app/windows-apps");
+const {
+  windowsApps,
+  openWindowsApp,
+  openAnyWindowsApp,
+} = require("../app/windows-apps");
 
 // Run the real request, review and input code on a simulated Windows desktop.
 // Time only passes while Opensky waits, so every race here happens every time.
@@ -208,6 +212,17 @@ function desktop(t, { locale = "en", gap = 8, access } = {}) {
       // Exercise the installed-app launcher without touching the real disk.
       openWindowsApp: (name) =>
         openWindowsApp(name, {
+          env: { LOCALAPPDATA: "D:\\Profile" },
+          exists: (file) =>
+            file === "D:\\Profile\\Google\\Chrome\\Application\\chrome.exe",
+          installed: () => false,
+          run: mocks["node:child_process"].spawn,
+        }),
+      // Main opens apps through the any-app launcher now; give it the
+      // same fake disk so known apps launch without touching real files.
+      openAnyWindowsApp: (name, opts = {}) =>
+        openAnyWindowsApp(name, {
+          ...opts,
           env: { LOCALAPPDATA: "D:\\Profile" },
           exists: (file) =>
             file === "D:\\Profile\\Google\\Chrome\\Application\\chrome.exe",
