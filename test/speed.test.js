@@ -50,7 +50,12 @@ test("task timer measures first action and total", () => {
   now = 1400;
   timer.action();
   now = 2600;
-  assert.deepEqual(timer.finish(), { totalMs: 1600, firstActionMs: 400, modelWaitMs: 400, actionMs: 1200 });
+  assert.deepEqual(timer.finish(), {
+    totalMs: 1600,
+    firstActionMs: 400,
+    modelWaitMs: 400,
+    actionMs: 1200,
+  });
 });
 
 const {
@@ -89,6 +94,14 @@ test("common tasks plan locally, zero model rounds for steps", () => {
   assert.equal(vc.steps.length, 4);
   assert.equal(vc.verify, true);
   assert.equal(planTask("search minecraft server").verify, false);
+  // "in/on discord" searches Discord, never Google.
+  for (const phrase of ["search cats in discord", "search cats on discord"]) {
+    const plan = planTask(phrase);
+    assert.equal(plan.name, "discord-search", phrase);
+    assert.equal(plan.steps[0].text, "discord");
+    assert.equal(plan.steps.at(-1).text, "cats");
+  }
+  assert.equal(planTask("search cats on google").name, "web-search");
   assert.equal(planTask("write a poem about rain"), null);
   const { local } = require("../app/commands");
   assert.equal(local("join general vc", "en", "win32").action, "plan");
