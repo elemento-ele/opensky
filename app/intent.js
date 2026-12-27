@@ -103,7 +103,8 @@ function understandIntent(text = "", internal = false) {
     normalized = `${verbLast[2].toLowerCase()} ${verbLast[1]}`;
   const lower = normalized.toLowerCase();
   let action = "task";
-  if (/\bjoin\b.*\bvoice channel\b/.test(lower)) action = "join-voice";
+  if (require("./flows").parseMailVerify(raw)) action = "mail-verify";
+  else if (/\bjoin\b.*\bvoice channel\b/.test(lower)) action = "join-voice";
   else if (/^open\b/.test(lower)) action = "open";
   else if (/^close\b/.test(lower)) action = "close";
   else if (/\bscroll\b/.test(lower)) action = "scroll";
@@ -151,15 +152,17 @@ function understandIntent(text = "", internal = false) {
         ? `One quick check: ${normalized || raw} — which app or thing exactly?`
         : null,
     expected:
-      action === "join-voice"
-        ? `Joined voice channel "${target}" in Discord, voice connected showing`
-        : action === "open"
-          ? `"${target}" open and in front`
-          : action === "scroll"
-            ? "List scrolled, edge confirmed"
-            : action === "click"
-              ? `Clicked "${target}", visible effect`
-              : "Task done, visible result",
+      action === "mail-verify"
+        ? "Email verified, success screen showing"
+        : action === "join-voice"
+          ? `Joined voice channel "${target}" in Discord, voice connected showing`
+          : action === "open"
+            ? `"${target}" open and in front`
+            : action === "scroll"
+              ? "List scrolled, edge confirmed"
+              : action === "click"
+                ? `Clicked "${target}", visible effect`
+                : "Task done, visible result",
   };
 }
 

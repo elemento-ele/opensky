@@ -8,12 +8,15 @@ const MAX_BYTES = 256 * 1024;
 const SECRET =
   /\b(sk-[A-Za-z0-9_-]{4,}|AIza[A-Za-z0-9_-]{4,}|AQ\.[A-Za-z0-9_-]{4,}|ghp_[A-Za-z0-9]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16})\b|\b(password|passwd|pwd|otp|token|api[_ -]?key|secret)\b\s*(is|:|=)\s*\S+/i;
 const IMAGE = /data:image|base64,|screenshot|\.(png|jpe?g|webp|gif)\b/i;
+// Verification codes are secrets: never learned, even without the
+// word password nearby ("otp 123456", "verification code 654321").
+const CODE = /\b(?:otp|verification code|code)\b\D{0,20}\d{4,8}\b/i;
 function cleanText(value, max = 160) {
   const text = String(value ?? "")
     .trim()
     .replace(/\s+/g, " ");
   if (!text || text.length > max) return null;
-  if (SECRET.test(text) || IMAGE.test(text)) return null;
+  if (SECRET.test(text) || IMAGE.test(text) || CODE.test(text)) return null;
   // Long unbroken blobs are encoded data, not a lesson.
   if (/\S{80,}/.test(text)) return null;
   return text;
