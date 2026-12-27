@@ -27,13 +27,13 @@ function detailRect(width, height, { x, y, w, h }) {
 
 function drawScreen(canvas, source, rect, detail = false) {
   const { x, y, width, height } = rect;
-  const scale = Math.min(1, 1440 / Math.max(width, height));
+  const scale = Math.min(1, 1280 / Math.max(width, height));
   const w = Math.max(1, Math.round(width * scale));
   const h = Math.max(1, Math.round(height * scale));
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
   canvas.getContext("2d").drawImage(source, x, y, width, height, 0, 0, w, h);
-  return canvas.toDataURL("image/jpeg", detail ? 0.92 : 0.78);
+  return canvas.toDataURL("image/jpeg", detail ? 0.92 : 0.72);
 }
 
 // Freeze just this frame while encoding both images. Only the close-up goes

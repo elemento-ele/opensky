@@ -5,6 +5,6 @@ function stepDelayMs(reviewMode, slow = false) {
   return reviewMode === "all" ? 55 : 0;
 }
 function openDelayMs(reviewMode) {
-  return reviewMode === "all" ? 220 : 60;
+  return reviewMode === "all" ? 120 : 0;
 }
 module.exports = { stepDelayMs, openDelayMs };

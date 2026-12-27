@@ -414,7 +414,18 @@ function tokenPanelNodes() {
         token.queue.backup ? tr("other provider") : tr("auto"),
       ),
     ),
-    h("p.token-log", null, token.build || ""),
+    h(
+      "p.token-log",
+      null,
+      (token.build || "") +
+        (token.lastTask
+          ? " · " +
+            tr("last task") +
+            " " +
+            (token.lastTask.totalMs / 1000).toFixed(1) +
+            "s"
+          : ""),
+    ),
     ...token.switches.map((entry) =>
       h(
         "p.token-log",

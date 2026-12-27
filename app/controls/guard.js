@@ -800,7 +800,7 @@ class Guard {
       if (seen === "certain" || (seen && last)) this.notice(frame);
       last = seen;
       if (performance.now() >= until + (seen ? 200 : 0)) return;
-      if (this.uncertain) await this.delay(seen ? 120 : 200);
+      if (this.uncertain) await this.delay(seen ? 50 : 80);
     }
   }
   takeFrame() {
@@ -1050,7 +1050,7 @@ class Guard {
         looks = 4;
         continue;
       }
-      await this.delay(100);
+      await this.delay(40);
       signal.throwIfAborted();
       await check();
     }
@@ -1176,7 +1176,7 @@ class Guard {
     if (!watch || before.verify) return false;
     before.verify = watch;
     await watch();
-    await this.delay(100 + this.lag);
+    await this.delay(40 + this.lag);
     await watch();
     if ((await this.access.run("matches", target)) !== true) stale();
     await watch();
@@ -1205,7 +1205,7 @@ class Guard {
     }
     let found;
     for (let i = 0; found === undefined; i++) {
-      if (i) await this.delay(100);
+      if (i) await this.delay(40);
       signal.throwIfAborted();
       await (before.verify ?? place.check)();
       const frame = await this.read();
@@ -1313,7 +1313,7 @@ class Guard {
     let frame = !calm && (await this.read());
     for (let i = 0; !calm; i++) {
       if (i > 10 || performance.now() >= until) return null;
-      await this.delay(100);
+      await this.delay(40);
       signal.throwIfAborted();
       const last = frame;
       frame = await this.read();
@@ -1438,7 +1438,7 @@ class Guard {
         await this.watchPlace(before, step);
         let fine = false;
         for (let i = 0; i < 4 && before.place?.movement; i++) {
-          if (i) await this.delay(100);
+          if (i) await this.delay(40);
           signal.throwIfAborted();
           await (before.verify ?? before.place.check)();
           const again = await this.read();
@@ -1474,7 +1474,7 @@ class Guard {
       frame = await this.read();
       signal.throwIfAborted();
       if (last && this.patchMatches(last, frame, asClick(step))) break;
-      await this.delay(100);
+      await this.delay(40);
       signal.throwIfAborted();
     }
     this.hovered = { x: step.x, y: step.y, frame };
@@ -1576,7 +1576,7 @@ class Guard {
     let same = unchanged(frame);
     // If pictures are late, the first one can still be from before.
     for (let looks = this.lag ? 2 : 1; same && looks--;) {
-      await this.delay(120);
+      await this.delay(50);
       frame = await next();
       same = unchanged(frame);
     }
@@ -1657,7 +1657,7 @@ class Guard {
         // Until something shows, a slow computer gets more time in each round.
         // An answer that nothing happened makes an AI click again.
         const nothing = looking ? !moved : same || waiting;
-        await this.delay(nothing ? 100 + this.lag : 100);
+        await this.delay(nothing ? 40 + this.lag : 40);
         signal.throwIfAborted();
         const last = (previous = frame),
           from = at;

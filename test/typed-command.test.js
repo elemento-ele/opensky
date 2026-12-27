@@ -1557,7 +1557,7 @@ test("if Windows refuses live video of the screen, Opensky takes single pictures
   const bar = fs.readFileSync(require.resolve("../app/bar.js"), "utf8");
   assert(bar.includes(`const refused =\n  "${refused}";`));
   const jpeg = "data:image/jpeg;base64,";
-  const frame = jpeg + Buffer.from("still<1440").toString("base64");
+  const frame = jpeg + Buffer.from("still<1280").toString("base64");
   assert.equal(await read("frame"), frame);
   assert.deepEqual(seen.sizes, [{ width: 2000, height: 1000 }]);
   // It doesn't ask for live video again before every picture.

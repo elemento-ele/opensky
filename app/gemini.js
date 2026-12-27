@@ -28,7 +28,7 @@ const { googleLocationError } = require("./trouble");
 const { ProxiedSocket } = require("./proxy");
 
 const jpeg = "data:image/jpeg;base64,";
-const frameInterval = 250;
+const frameInterval = 150;
 // Google can split a word as easily as it splits two words. Only restore
 // a space at a transcript boundary if the visible text for this same turn
 // agrees character for character. Never use it to interpret a command.

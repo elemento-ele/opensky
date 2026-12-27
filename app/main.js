@@ -78,6 +78,8 @@ const {
 const { buildInfo } = require("./build-info");
 const { parseDictation, isRefusal } = require("./dictation");
 const { stepDelayMs, openDelayMs } = require("./continuous");
+const { pointerDelayMs, TaskTimer } = require("./speed");
+const taskTimer = new TaskTimer();
 const Live = require("./realtime");
 const { Gemini } = require("./gemini");
 const LocalVision = require("./local-vision");
@@ -332,6 +334,7 @@ const status = (text) => {
 };
 // Show how a request ended: “done”, “reply”, “paused”, “missed” or “notice”.
 function end(kind, data) {
+  taskTimer.finish();
   // On a desktop that Opensky doesn't support, its own dialogs look like the
   // person taking over. Carrying on would only bring back the same dialog.
   if (
@@ -1031,6 +1034,7 @@ function tokenPanel() {
     model,
     reviewMode: reviewMode(),
     build: buildInfo().label,
+    lastTask: taskTimer.last,
     geminiVoice: config.geminiVoice !== false,
     tpm: tpmState.tpm,
     tpmLimit: tpmLimitInfo(active, config, model)?.limit ?? null,
@@ -2682,7 +2686,7 @@ async function showPointer({ x, y }, point, bounds) {
   overlay.showInactive();
   const slow = !!config.slow;
   sendMark({ action: "pointer", x, y, slow }, windows && point, bounds);
-  await delay(slow ? 720 : 220);
+  await delay(pointerDelayMs(reviewMode(), slow));
 }
 function tapPointer() {
   if (!pointing) return;
@@ -2839,6 +2843,7 @@ function countInput() {
   counting.unref?.();
 }
 async function act(steps, localOnly = false, checkCapture) {
+  taskTimer.action();
   validate(steps);
   if (!steps.every((s) => ["label", "line", "box", "wait"].includes(s.action)))
     acted = true;

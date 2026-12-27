@@ -255,7 +255,7 @@ app
     const [overview, closeup] = sample.map((url) =>
       nativeImage.createFromDataURL(url),
     );
-    assert.deepEqual(overview.getSize(), { width: 1440, height: 810 });
+    assert.deepEqual(overview.getSize(), { width: 1280, height: 720 });
     assert.deepEqual(closeup.getSize(), { width: 800, height: 450 });
     assert(overview.toBitmap()[2] < 10 && closeup.toBitmap()[2] > 240);
     console.log(
