@@ -102,6 +102,23 @@ test("common tasks plan locally, zero model rounds for steps", () => {
     assert.equal(plan.steps.at(-1).text, "cats");
   }
   assert.equal(planTask("search cats on google").name, "web-search");
+  // Other Discord phrasings search Discord too, never Google.
+  for (const phrase of [
+    "google cats in discord",
+    "search cats inside discord",
+    "search in discord for cats",
+    "search discord for cats",
+  ]) {
+    const plan = planTask(phrase);
+    assert.equal(plan.name, "discord-search", phrase);
+    assert.equal(plan.steps.at(-1).text, "cats", phrase);
+  }
+  // "the" does not block the fast web plan; a place phrase still
+  // stays with the model instead of landing on Google.
+  assert.equal(planTask("search the weather").name, "web-search");
+  assert.equal(planTask("google the news").name, "web-search");
+  assert.equal(planTask("search in youtube for cats"), null);
+  assert.equal(planTask("search discord bots").name, "web-search");
   assert.equal(planTask("write a poem about rain"), null);
   const { local } = require("../app/commands");
   assert.equal(local("join general vc", "en", "win32").action, "plan");

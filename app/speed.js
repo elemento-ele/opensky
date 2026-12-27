@@ -140,21 +140,29 @@ function planTask(text = "") {
       ],
     };
   // Discord first: the web pattern below also matches
-  // "search cats in discord" and would send it to Google.
-  m = /^search (.+?) (?:in|on) discord$/.exec(t);
-  if (m)
-    return {
-      name: "discord-search",
-      verify: true,
-      steps: [
-        { action: "open", text: "discord" },
-        { action: "wait", seconds: 1 },
-        { action: "press", text: "primary+k" },
-        { action: "type", text: m[1] },
-      ],
-    };
+  // "search cats in discord" and would send it to Google. Every
+  // phrasing that names Discord as the place searches Discord:
+  // "google cats in discord", "search cats inside discord",
+  // "search in discord for cats", "search discord for cats".
+  const discordPlan = (query) => ({
+    name: "discord-search",
+    verify: true,
+    steps: [
+      { action: "open", text: "discord" },
+      { action: "wait", seconds: 1 },
+      { action: "press", text: "primary+k" },
+      { action: "type", text: query },
+    ],
+  });
+  m =
+    /^(?:search|google) (.+?) (?:in|on|inside) discord$/.exec(t) ||
+    /^search (?:in|on|inside) discord (?:for )?(.+)$/.exec(t) ||
+    /^search discord for (.+)$/.exec(t);
+  if (m) return discordPlan(m[1]);
   m = /^(?:search|google) (.+?)(?: on google)?$/.exec(t);
-  if (m && !/^(?:in|inside|discord|the)\b/.test(m[1]))
+  // "search the weather" is a plain web search; only a place phrase
+  // ("search in youtube ...") stays with the model, never Google.
+  if (m && m[1] !== "discord" && !/^(?:in|inside)\b/.test(m[1]))
     return {
       name: "web-search",
       verify: false,
