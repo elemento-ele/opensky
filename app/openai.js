@@ -65,6 +65,7 @@ async function readResponse(response, signal, onText) {
       role: "assistant",
       content: content || refusal || null,
       output,
+      ...(event.response?.usage ? { usage: event.response.usage } : {}),
       ...(calls.length
         ? {
             tool_calls: calls.map((call) => ({

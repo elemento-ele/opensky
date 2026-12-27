@@ -35,14 +35,14 @@ video.muted = true;
 
 // The window is transparent, so it must never be larger than what is drawn.
 // Grow it before the bar grows and shrink it after, or the edges are cut off.
-let size = { width: 240, height: 42 },
+let size = { width: 300, height: 46 },
   shrink;
 const measure = document.createElement("canvas").getContext("2d");
 function wantedWidth() {
   if (!$("sheet").hidden || !$("settings").hidden) return 352;
   // Pointing at the bar shows Settings in the field's room. Growing from the
   // center would move the microphone out from under the pointer.
-  if (mode === "idle" && (!hint || input.value)) return input.value ? 320 : 240;
+  if (mode === "idle" && (!hint || input.value)) return input.value ? 352 : 300;
   if (mode === "listening" && !said) return 190;
   const style = getComputedStyle(input);
   measure.font = style.font || style.fontSize + " sans-serif";
@@ -103,7 +103,8 @@ function refresh() {
       : tr("Learning · {count}/8", { count: lesson.count })
     : hasReply
       ? tr("Ask a follow-up…")
-      : hint || (prefs?.oneWindow ? tr("One window only") : tr("Ask Opensky…"));
+      : hint ||
+        (prefs?.oneWindow ? tr("One window only") : tr("Control computer"));
   closeReply.hidden = !!lesson || !hasReply || !idle || running;
   closeReply.title = tr("Close");
   closeReply.setAttribute("aria-label", closeReply.title);
@@ -134,8 +135,229 @@ function refresh() {
   $("go").setAttribute("aria-label", $("go").title);
   if (mode === "listening") wave.start();
   else wave.stop();
+  refreshTokenRing();
   fit();
 }
+// Token ring and panel. Numbers come from the main process, which only
+// records usage providers reported and limits the person set.
+let tokenShown = "";
+const compactNumber = (value) =>
+  value === null || value === undefined
+    ? "—"
+    : new Intl.NumberFormat(undefined, {
+        notation: value >= 10000 ? "compact" : "standard",
+        maximumFractionDigits: 1,
+      }).format(value);
+const clockTime = (iso) =>
+  iso
+    ? new Date(iso).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "—";
+function tokenPercent(token) {
+  if (token?.context) return token.context.percentLeft;
+  const limited = token?.keys?.filter((key) => key.limit);
+  if (limited?.length && token.allLeft !== null) {
+    const total = limited.reduce((sum, key) => sum + key.limit, 0);
+    if (total > 0) return Math.round((token.allLeft / total) * 100);
+  }
+  return null;
+}
+function refreshTokenRing() {
+  const ring = $("token-ring");
+  if (!ring) return;
+  const percent = tokenPercent(prefs?.token);
+  $("token-percent").textContent = percent === null ? "—" : percent + "%";
+  ring.style.setProperty(
+    "--ring-offset",
+    percent === null ? 100 : 100 - percent,
+  );
+  ring.hidden = mode !== "idle" || !!lesson;
+  if (
+    !$("sheet").hidden &&
+    $("sheet").dataset.kind === "tokens" &&
+    JSON.stringify(prefs?.token) !== tokenShown
+  )
+    openTokenPanel();
+}
+function tokenPanelNodes() {
+  const token = prefs?.token;
+  tokenShown = JSON.stringify(token);
+  if (!token?.keys?.length)
+    return [tip(tr("Add an API key in Settings to see tokens and keys."))];
+  const percent = tokenPercent(token);
+  const active = token.keys.find((key) => key.active);
+  const contextText = token.context
+    ? compactNumber(token.context.left) +
+      " / " +
+      compactNumber(token.context.size)
+    : token.lastInput !== null && token.lastInput !== undefined
+      ? tr("Context size unknown")
+      : tr("No usage reported yet");
+  const ringSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  ringSvg.setAttribute("viewBox", "0 0 112 112");
+  for (const [cls, offset] of [
+    ["ring-track", null],
+    ["ring-value", percent === null ? 100 : 100 - percent],
+  ]) {
+    const circle = document.createElementNS(
+      "http://www.w3.org/2000/svg",
+      "circle",
+    );
+    circle.setAttribute("class", cls);
+    circle.setAttribute("cx", "56");
+    circle.setAttribute("cy", "56");
+    circle.setAttribute("r", "48");
+    if (offset !== null) {
+      circle.setAttribute("pathLength", "100");
+      circle.style.strokeDasharray = "100";
+      circle.style.strokeDashoffset = offset;
+    }
+    ringSvg.append(circle);
+  }
+  const keyButton = (key) =>
+    h(
+      "button.token-key" +
+        (key.active ? ".active" : "") +
+        (key.state === "limit-over" ? ".limit-over" : ""),
+      {
+        onclick: () =>
+          sky
+            .invoke("keys", "activate", { keyId: key.id })
+            .then(applyPrefs)
+            .catch(fail),
+      },
+      key.name,
+      h(
+        "small",
+        null,
+        key.state === "limit-over"
+          ? tr("limit over")
+          : key.active
+            ? tr("active") +
+              (key.left !== null ? " · " + compactNumber(key.left) : "")
+            : key.left !== null
+              ? compactNumber(key.left) + " " + tr("left")
+              : key.knownRequests
+                ? compactNumber(key.used) + " " + tr("used")
+                : key.requests + " " + tr("requests, tokens unknown"),
+      ),
+    );
+  return [
+    h(
+      ".token-panel",
+      null,
+      h(
+        ".token-big-ring",
+        null,
+        ringSvg,
+        h(
+          ".token-center",
+          null,
+          h("b", null, percent === null ? "—" : percent + "%"),
+          h(
+            "small",
+            null,
+            token.context ? tr("context left") : tr("quota left"),
+            h("br"),
+            contextText,
+          ),
+        ),
+      ),
+      h(
+        "div",
+        null,
+        h(".token-model", null, modelName(token.model) || token.model),
+        h(
+          ".token-sub",
+          null,
+          tr(serviceName(token.provider)) +
+            (active ? " · " + active.name + " · " + tr("active now") : ""),
+        ),
+        h(
+          ".token-stats",
+          null,
+          h(
+            "div",
+            null,
+            h(
+              "b",
+              null,
+              token.today.knownRequests
+                ? compactNumber(token.today.total)
+                : "—",
+            ),
+            h("span", null, tr("tokens today")),
+          ),
+          h(
+            "div",
+            null,
+            h("b", null, compactNumber(token.allLeft)),
+            h("span", null, tr("all keys left")),
+          ),
+          h(
+            "div",
+            null,
+            h("b", null, clockTime(token.modelSince)),
+            h("span", null, tr("model since")),
+          ),
+        ),
+      ),
+    ),
+    h(".token-keys", null, ...token.keys.map(keyButton)),
+    toggles(
+      tr("Auto-switch keys"),
+      tr("Same provider, limit ends → next key"),
+      token.autoSwitch,
+      (on) => sky.invoke("keys", "autoSwitch", { on }).then(applyPrefs),
+    ),
+    h(
+      ".token-queue",
+      null,
+      h(
+        "div",
+        null,
+        h("b", null, tr("Now")),
+        (modelName(token.model) || token.model) +
+          (active ? " · " + active.name : "") +
+          " · " +
+          clockTime(token.modelSince),
+      ),
+      h(
+        "div",
+        null,
+        h("b", null, tr("Next")),
+        token.queue.next
+          ? token.queue.next.keyName + " · " + tr("auto")
+          : tr("No key left"),
+      ),
+      h(
+        "div",
+        null,
+        h("b", null, tr("Backup")),
+        token.queue.backup
+          ? tr(serviceName(token.queue.backup.provider))
+          : tr("No backup set"),
+      ),
+    ),
+    ...token.switches.map((entry) =>
+      tip(
+        clockTime(entry.at) +
+          " — " +
+          tr("switched key") +
+          " " +
+          entry.from +
+          " → " +
+          entry.to,
+      ),
+    ),
+  ];
+}
+function openTokenPanel() {
+  openSheet("tokens", ...tokenPanelNodes());
+}
+
 function show(next, text = "") {
   clearTimeout(doneTimer);
   clearInterval(recordTimer);
@@ -533,6 +755,10 @@ closeReply.onclick = () => {
   sky.send("hide");
 };
 $("stop").onclick = () => sky.send("stop");
+$("token-ring").onclick = () =>
+  !$("sheet").hidden && $("sheet").dataset.kind === "tokens"
+    ? (closeSheet(), refresh())
+    : openTokenPanel();
 $("carry").onclick = () => sky.send("next", "carry");
 document.onkeydown = (e) => {
   if (e.isComposing) return;

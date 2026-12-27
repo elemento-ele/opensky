@@ -109,6 +109,7 @@ function google(key, model, preferences, tool = baseTool) {
         transcript: content?.inputTranscription?.text,
         interrupted: content?.interrupted,
         cancelled: e.toolCallCancellation?.ids,
+        usage: e.usageMetadata,
         delta: content?.outputTranscription?.text,
         visible: Array.isArray(parts)
           ? parts
@@ -194,8 +195,9 @@ function router(key, model, preferences, tool = baseTool) {
           const calls = e.response.output?.filter(
             (i) => i.type === "function_call",
           );
-          if (!calls?.length) return { done: true };
+          if (!calls?.length) return { done: true, usage: e.response.usage };
           return {
+            usage: e.response.usage,
             calls: calls.map((c) => ({
               id: c.call_id,
               name: c.name,

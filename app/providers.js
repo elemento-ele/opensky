@@ -132,13 +132,22 @@ function activeVariable(id, config, env) {
   )
     return null;
   const slot = slots[id];
-  if (config[slot] && config.enteredKeys?.includes(slot)) return null;
+  if (savedKeys(config, slot).length && config.enteredKeys?.includes(slot))
+    return null;
   return env[variables[id]] ? variables[id] : null;
 }
 // Without the saved key, the one set on the computer counts again.
 function forgetKey(config, slot) {
   const { [slot]: _, enteredKeys = [], ...next } = config;
   const rest = enteredKeys.filter((name) => name !== slot);
+  if (next.apiKeys?.[slot]) {
+    next.apiKeys = { ...next.apiKeys };
+    delete next.apiKeys[slot];
+  }
+  if (next.activeKeys?.[slot]) {
+    next.activeKeys = { ...next.activeKeys };
+    delete next.activeKeys[slot];
+  }
   return rest.length ? { ...next, enteredKeys: rest } : next;
 }
 function credentials(config, env = process.env) {
@@ -146,7 +155,9 @@ function credentials(config, env = process.env) {
     Object.keys(slots).map((id) => [
       id,
       {
-        saved: Boolean(config[slots[id]]),
+        saved: Boolean(
+          config[slots[id]] || config.apiKeys?.[slots[id]]?.length,
+        ),
         env: activeVariable(id, config, env),
       },
     ]),
@@ -154,17 +165,195 @@ function credentials(config, env = process.env) {
   result.custom.envBaseUrl = customEnvRoot(env);
   return result;
 }
-function readKey(id, config, storage, env = process.env) {
-  if (!Object.hasOwn(slots, id)) return null;
+// Several keys can be saved for one service. They live encrypted in the
+// main process config like the single key always did; windows only ever
+// see names, limits and which one is active. The old single slot is Key 1.
+function savedKeys(config, slot) {
+  const list = config.apiKeys?.[slot];
+  if (Array.isArray(list) && list.length) return list;
+  if (config[slot])
+    return [{ id: "key-1", name: "Key 1", secret: config[slot], limit: null }];
+  return [];
+}
+function activeKeyId(config, slot) {
+  const list = savedKeys(config, slot);
+  const wanted = config.activeKeys?.[slot];
+  return list.some((key) => key.id === wanted) ? wanted : list[0]?.id || null;
+}
+// Names and limits only. Never a secret, never a fingerprint of one.
+function keyMetadata(config, id, env = process.env) {
+  if (!Object.hasOwn(slots, id)) return [];
+  const slot = slots[id];
   const variable = activeVariable(id, config, env);
-  if (variable) return env[variable];
-  const value = config[slots[id]];
+  const active = activeKeyId(config, slot);
+  const list = savedKeys(config, slot).map((key) => ({
+    id: key.id,
+    name: key.name || key.id,
+    limit: typeof key.limit === "number" && key.limit > 0 ? key.limit : null,
+    active: !variable && key.id === active,
+    source: "saved",
+  }));
+  if (variable)
+    list.unshift({
+      id: "env",
+      name: "Key from " + variable,
+      limit: null,
+      active: true,
+      source: "env",
+    });
+  return list;
+}
+function decryptKey(id, config, storage, value) {
   if (!value) return "";
   const secret = storage.decryptString(Buffer.from(value, "base64"));
   if (id !== "custom") return secret;
   // Also check at use time in case the preferences file was edited directly.
   const prefix = config.customBaseUrl + "\n";
   return secret.startsWith(prefix) ? secret.slice(prefix.length) : "";
+}
+function readKeyEntry(id, config, storage, env, keyId) {
+  if (!Object.hasOwn(slots, id)) return null;
+  if (keyId === "env") {
+    const variable = activeVariable(id, config, env) || variables[id];
+    return env[variable] || "";
+  }
+  const slot = slots[id];
+  const entry = savedKeys(config, slot).find((key) => key.id === keyId);
+  return entry ? decryptKey(id, config, storage, entry.secret) : "";
+}
+function readKey(id, config, storage, env = process.env) {
+  if (!Object.hasOwn(slots, id)) return null;
+  const variable = activeVariable(id, config, env);
+  if (variable) return env[variable];
+  const slot = slots[id];
+  return readKeyEntry(id, config, storage, env, activeKeyId(config, slot));
+}
+function checkKeyFormat(id, key) {
+  if (id !== "trustedrouter" && id !== "custom" && key.startsWith("sk-tr-v1-"))
+    throw Error("Choose TrustedRouter for this key.");
+  if (id !== "vercel" && id !== "custom" && /^vck[_-]/.test(key))
+    throw Error("Choose Vercel AI Gateway for this key.");
+  if (id === "vercel" && /^(sk-|AIza|AQ\.|vcp_)/.test(key))
+    throw Error("Use a Vercel AI Gateway API key.");
+  if (
+    ["openai", "api", "deepseek", "trustedrouter"].includes(id) &&
+    key.startsWith("sk-or-")
+  )
+    throw Error("Choose OpenRouter for this key.");
+  if (["deepseek", "trustedrouter"].includes(id) && key.startsWith("sk-proj-"))
+    throw Error("Choose OpenAI for this key.");
+  if (slots[id] === "routerSecret" && !key.startsWith("sk-or-"))
+    throw Error("Use an OpenRouter key beginning with sk-or-.");
+  if (["gemini", "google"].includes(id) && key.startsWith("sk-"))
+    throw Error("Use a Gemini API key from Google AI Studio.");
+  if (
+    ["openai", "api", "deepseek", "trustedrouter"].includes(id) &&
+    /^(AIza|AQ\.)/.test(key)
+  )
+    throw Error("Choose Google for this key.");
+}
+function encryptKey(id, config, storage, key) {
+  if (
+    !storage.isEncryptionAvailable() ||
+    (typeof storage.getSelectedStorageBackend === "function" &&
+      storage.getSelectedStorageBackend() === "basic_text")
+  )
+    throw Error(
+      id === "custom"
+        ? "Unlock the system key store or set both OPENSKY_CUSTOM_BASE_URL and OPENSKY_CUSTOM_API_KEY."
+        : "Unlock the system key store or set " + variables[id] + ".",
+    );
+  const secret = id === "custom" ? config.customBaseUrl + "\n" + key : key;
+  return storage.encryptString(secret).toString("base64");
+}
+const cleanLimit = (limit) => {
+  if (limit === null || limit === undefined || limit === "") return null;
+  const value = Number(limit);
+  if (!Number.isInteger(value) || value <= 0 || value > 1e12)
+    throw Error("Set a token limit above zero, or leave it empty.");
+  return value;
+};
+const cleanName = (name, fallback) => {
+  const text = typeof name === "string" ? name.trim().slice(0, 40) : "";
+  return text || fallback;
+};
+// Add a key for a service, or activate it again if it is already saved.
+// The new key becomes active, like entering a key always did.
+function addApiKey(
+  config,
+  id,
+  { key, name, limit } = {},
+  storage,
+  env = process.env,
+) {
+  if (!Object.hasOwn(slots, id)) throw Error("Unknown connection.");
+  const value = typeof key === "string" ? key.trim() : "";
+  if (!value) throw Error("Enter your " + names[id] + " API key.");
+  checkKeyFormat(id, value);
+  const slot = slots[id];
+  const list = savedKeys(config, slot).map((entry) => ({ ...entry }));
+  const existing = list.find(
+    (entry) => decryptKey(id, config, storage, entry.secret) === value,
+  );
+  let entry = existing;
+  if (!entry) {
+    let number = list.length + 1;
+    while (list.some((item) => item.id === "key-" + number)) number++;
+    entry = {
+      id: "key-" + number,
+      name: cleanName(name, "Key " + number),
+      secret: encryptKey(id, config, storage, value),
+      limit: cleanLimit(limit),
+    };
+    list.push(entry);
+  } else {
+    if (name !== undefined) entry.name = cleanName(name, entry.name);
+    if (limit !== undefined) entry.limit = cleanLimit(limit);
+  }
+  const next = {
+    ...config,
+    apiKeys: { ...config.apiKeys, [slot]: list },
+    activeKeys: { ...config.activeKeys, [slot]: entry.id },
+  };
+  // A key somebody entered wins over one set on the computer.
+  if (env[variables[id]] && !next.enteredKeys?.includes(slot))
+    next.enteredKeys = [...(next.enteredKeys ?? []), slot];
+  return next;
+}
+function updateApiKey(config, id, keyId, patch = {}) {
+  if (!Object.hasOwn(slots, id)) throw Error("Unknown connection.");
+  const slot = slots[id];
+  const list = savedKeys(config, slot).map((entry) => ({ ...entry }));
+  const entry = list.find((item) => item.id === keyId);
+  if (!entry) throw Error("That key is no longer saved.");
+  if (patch.name !== undefined) entry.name = cleanName(patch.name, entry.name);
+  if (patch.limit !== undefined) entry.limit = cleanLimit(patch.limit);
+  return { ...config, apiKeys: { ...config.apiKeys, [slot]: list } };
+}
+function removeApiKey(config, id, keyId) {
+  if (!Object.hasOwn(slots, id)) throw Error("Unknown connection.");
+  const slot = slots[id];
+  const list = savedKeys(config, slot).filter((entry) => entry.id !== keyId);
+  let next = {
+    ...config,
+    apiKeys: { ...config.apiKeys, [slot]: list },
+    activeKeys: { ...config.activeKeys, [slot]: list[0]?.id || null },
+  };
+  if (!list.length) next = forgetKey(next, slot);
+  return next;
+}
+function setActiveApiKey(config, id, keyId, env = process.env) {
+  if (!Object.hasOwn(slots, id)) throw Error("Unknown connection.");
+  const slot = slots[id];
+  if (!savedKeys(config, slot).some((entry) => entry.id === keyId))
+    throw Error("That key is no longer saved.");
+  const next = {
+    ...config,
+    activeKeys: { ...config.activeKeys, [slot]: keyId },
+  };
+  if (env[variables[id]] && !next.enteredKeys?.includes(slot))
+    next.enteredKeys = [...(next.enteredKeys ?? []), slot];
+  return next;
 }
 
 function validModel(id, model) {
@@ -232,52 +421,16 @@ function saveConfig(config, prefs, storage, env = process.env) {
     const slot = slots[id];
     if (remove) next = forgetKey(next, slot);
     if (key) {
-      // Someone who enters a key wants that one, whatever is set already.
-      const replaces = activeVariable(id, next, env);
-      if (
-        id !== "trustedrouter" &&
-        id !== "custom" &&
-        key.startsWith("sk-tr-v1-")
-      )
-        throw Error("Choose TrustedRouter for this key.");
-      if (id !== "vercel" && id !== "custom" && /^vck[_-]/.test(key))
-        throw Error("Choose Vercel AI Gateway for this key.");
-      if (id === "vercel" && /^(sk-|AIza|AQ\.|vcp_)/.test(key))
-        throw Error("Use a Vercel AI Gateway API key.");
-      if (
-        ["openai", "api", "deepseek", "trustedrouter"].includes(id) &&
-        key.startsWith("sk-or-")
-      )
-        throw Error("Choose OpenRouter for this key.");
-      if (
-        ["deepseek", "trustedrouter"].includes(id) &&
-        key.startsWith("sk-proj-")
-      )
-        throw Error("Choose OpenAI for this key.");
-      if (slot === "routerSecret" && !key.startsWith("sk-or-"))
-        throw Error("Use an OpenRouter key beginning with sk-or-.");
-      if (["gemini", "google"].includes(id) && key.startsWith("sk-"))
-        throw Error("Use a Gemini API key from Google AI Studio.");
-      if (
-        ["openai", "api", "deepseek", "trustedrouter"].includes(id) &&
-        /^(AIza|AQ\.)/.test(key)
-      )
-        throw Error("Choose Google for this key.");
-      if (
-        !storage.isEncryptionAvailable() ||
-        (typeof storage.getSelectedStorageBackend === "function" &&
-          storage.getSelectedStorageBackend() === "basic_text")
-      )
-        throw Error(
-          id === "custom"
-            ? "Unlock the system key store or set both OPENSKY_CUSTOM_BASE_URL and OPENSKY_CUSTOM_API_KEY."
-            : "Unlock the system key store or set " + variables[id] + ".",
-        );
-      const secret = id === "custom" ? next.customBaseUrl + "\n" + key : key;
-      next[slot] = storage.encryptString(secret).toString("base64");
-      if (replaces) next.enteredKeys = [...(next.enteredKeys ?? []), slot];
+      // Someone who enters a key wants that one active. Earlier keys for
+      // the same service stay saved for auto-switching.
+      next = addApiKey(next, id, { key }, storage, env);
     }
-    if (id !== "custom" && !env[variables[id]] && !next[slot] && !remove)
+    if (
+      id !== "custom" &&
+      !env[variables[id]] &&
+      !savedKeys(next, slot).length &&
+      !remove
+    )
       throw Error("Enter your " + names[id] + " API key.");
     if (remove && !key) next.autoListen = false;
   }
@@ -326,6 +479,9 @@ function routerModels(data) {
     .map((m) => ({
       id: m.id,
       audio: m.architecture.input_modalities.includes("audio"),
+      ...(typeof m.context_length === "number" && m.context_length > 0
+        ? { context: m.context_length }
+        : {}),
     }))
     .sort(
       (a, b) => Number(b.audio) - Number(a.audio) || a.id.localeCompare(b.id),
@@ -337,6 +493,15 @@ module.exports = {
   modelSettings,
   credentials,
   readKey,
+  readKeyEntry,
+  savedKeys,
+  activeKeyId,
+  keyMetadata,
+  addApiKey,
+  updateApiKey,
+  removeApiKey,
+  setActiveApiKey,
+  names,
   saveConfig,
   forgetKey,
   validModel,

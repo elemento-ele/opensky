@@ -348,6 +348,7 @@ class Live {
         )
           return;
         this.pending = false;
+        this.onUsage?.(e.response.usage ?? null, this.keyId);
         if (e.response.status !== "completed")
           throw Error(
             e.response.status_details?.error?.message ||

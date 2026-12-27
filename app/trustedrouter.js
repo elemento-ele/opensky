@@ -27,6 +27,7 @@ async function trustedRouterModels(request = fetch) {
 
 class TrustedRouter extends WhisperGateway {
   static stream = true;
+  static usageInStream = true;
   static label = "TrustedRouter";
   static endpoint = base + "/chat/completions";
 }

@@ -428,6 +428,7 @@ class Gemini {
       return this.renewIfIdle();
     }
     if (e.cost != null) this.cost?.(e.cost);
+    if (e.usage && this.turn) this.turn.usage = e.usage;
     if (e.started) this.speaking = true;
     // The picture after a step can cut Google off in the middle of a sentence.
     // Nobody spoke then, and the answer to that picture is still to come.
@@ -484,8 +485,14 @@ class Gemini {
       }
       this.deadline(turn);
     }
-    if (e.calls?.length) return this.execute(turn, e.calls);
+    if (e.calls?.length) {
+      if (turn.usage) this.onUsage?.(turn.usage, this.keyId);
+      turn.usage = null;
+      return this.execute(turn, e.calls);
+    }
     if (e.done) {
+      if (turn.usage) this.onUsage?.(turn.usage, this.keyId);
+      turn.usage = null;
       // Native NON_BLOCKING tools close the originating model turn before
       // generating a follow-up. The router folds the calls into response.done.
       if (turn.toolTurn) {

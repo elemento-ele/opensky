@@ -268,6 +268,7 @@ Opensky doesn’t have an AI of its own. You choose one, and you can change it w
 | **AI-11** | Downloads and cloud connections work behind an antivirus program or a company network that checks secure connections. Opensky trusts the certificates your system trusts as well as its own list. Every other certificate is refused. For an AI, its model and the ChatGPT connector, the message names the certificate instead of the internet or the server. |
 | **AI-12** | A slow or busy internet connection can still download the private model and reach the online services. Opensky gives each address of a server up to a second to answer before it tries the next one. |
 | **AI-13** | If the private AI needs more than 30 seconds for a picture of your screen, it gets smaller ones until you restart Opensky. That takes less than half the time, but small print is harder for it to read. |
+| **AI-15** | Several keys can be saved for one service, each encrypted, named, and with an optional token limit. Only the active key is sent. When a key is refused for quota or rate limit and **Auto-switch keys** is on, Opensky retries with the next saved key of the same service, once per key, and logs the time and key names. It never switches service by itself. Token counts come only from usage the service reported; a service that reports none shows requests with tokens unknown. Quota left is shown only against a limit the person set. |
 | **AI-14** | Downloads and online services use the proxy that’s set on your computer, as your browser does. That includes programs such as V2Ray in “system proxy” mode. Opensky notices when you turn them on or off. A server on this computer is always reached directly, and so is one on your network without a secure connection. |
 
 ### Screens
@@ -360,7 +361,7 @@ Opensky can only see and click if your computer allows it. Each system does this
 
 ## The bar
 
-The bar is Opensky, most of the time. It’s a small strip near the top of the screen, 240 by 42, in the color of the night sky. It gets bigger only when it has something to show, and it shrinks back.
+The bar is Opensky, most of the time. It’s a black pill near the top of the screen, 300 by 46, with a thin blue outline, “Control computer”, a soft-breathing token ring and the microphone on the right. Pressing the ring shows the current model and key, context or quota left when that is honestly known, tokens used today, every saved key for the service, and which key comes next. It gets bigger only when it has something to show, and it shrinks back.
 
 Press <kbd>Ctrl</kbd> + <kbd>Space</kbd> (<kbd>⌃</kbd> <kbd>Space</kbd> on a Mac) and it opens and starts listening. Talk, or just type and it stops listening. Drag the Opensky icon to move the bar, including on GNOME with Wayland.
 

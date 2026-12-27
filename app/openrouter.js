@@ -20,6 +20,7 @@ const quick = (model) =>
 
 class OpenRouter extends ChatCompletions {
   static stream = true;
+  static usageInStream = true;
   static label = "OpenRouter";
   static endpoint = "https://openrouter.ai/api/v1/chat/completions";
   static headers = { "X-Title": "Opensky" };
@@ -36,6 +37,7 @@ class OpenRouter extends ChatCompletions {
 // with every model that can see the screen, not only those that hear audio.
 class OpenRouterText extends WhisperGateway {
   static stream = true;
+  static usageInStream = true;
   static label = OpenRouter.label;
   static endpoint = OpenRouter.endpoint;
   static headers = OpenRouter.headers;

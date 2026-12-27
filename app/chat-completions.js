@@ -20,6 +20,7 @@ const {
   longPause,
 } = require("./commands");
 const { View, desktopTool } = require("./zoom");
+const { quotaStatus } = require("./token-usage");
 
 // This check only adds a hint to the displayed answer. Some gateways leave
 // a closing tool tag and an extra brace after the JSON. Never dispatch it.
@@ -219,32 +220,51 @@ class ChatCompletions {
           turn.signal,
           AbortSignal.timeout(90000),
         ]);
-        const res = await this.request(endpoint, {
-          method: "POST",
-          redirect: "error",
-          signal: requestSignal,
-          headers: {
-            ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
-            "Content-Type": "application/json",
-            ...this.constructor.headers,
-          },
-          body: JSON.stringify(this.payload(messages, dialogue)),
-        }).catch((e) => {
-          throw Error(this.failure(e));
-        });
-        if (!res.ok)
-          throw Error(
-            {
-              401: "Check your " + label + " API key.",
-              402: label + " needs more credits.",
-              429: label + " rate limit reached. Try again shortly.",
-            }[res.status] ||
-              label +
-                " returned " +
-                res.status +
-                // From 500 on it's the server that failed, not the request.
-                (res.status < 500 ? ". Check model availability." : "."),
-          );
+        // One attempt per saved key of this same service. A quota or
+        // rate-limit refusal rotates to the next key when auto-switch is
+        // on; the screenshot and messages are reused, nothing is re-acted.
+        let res;
+        while (true) {
+          res = await this.request(endpoint, {
+            method: "POST",
+            redirect: "error",
+            signal: requestSignal,
+            headers: {
+              ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
+              "Content-Type": "application/json",
+              ...this.constructor.headers,
+            },
+            body: JSON.stringify(this.payload(messages, dialogue)),
+          }).catch((e) => {
+            throw Error(this.failure(e));
+          });
+          if (res.ok) break;
+          const status = res.status;
+          res.body?.cancel().catch(() => {});
+          // The request happened even though it was refused; count it
+          // against this key with tokens unknown.
+          this.onUsage?.(null, this.keyId);
+          const rotated =
+            quotaStatus(status) &&
+            !turn.signal.aborted &&
+            (await this.rotateKey?.(status).catch(() => null));
+          if (!rotated) {
+            throw Error(
+              {
+                401: "Check your " + label + " API key.",
+                402: label + " needs more credits.",
+                429: label + " rate limit reached. Try again shortly.",
+              }[status] ||
+                label +
+                  " returned " +
+                  status +
+                  // From 500 on it's the server that failed, not the request.
+                  (status < 500 ? ". Check model availability." : "."),
+            );
+          }
+          this.key = rotated.key;
+          this.keyId = rotated.keyId;
+        }
         let message, calls, answer, next;
         try {
           message = await this.read(
@@ -256,7 +276,9 @@ class ChatCompletions {
             label,
           );
           if (turn.signal.aborted) return;
+          this.onUsage?.(message?.usage ?? null, this.keyId);
           if (!message) throw Error("No response from " + label + ".");
+          delete message.usage;
           // DeepSeek refuses a request with tools if an earlier answer comes back
           // without the thoughts it sent along, also one that Opensky wrote.
           if (message.reasoning_content) this.thinks = true;
@@ -355,6 +377,9 @@ class ChatCompletions {
     return {
       model: this.model,
       ...(this.constructor.stream ? { stream: true } : {}),
+      ...(this.constructor.usageInStream
+        ? { stream_options: { include_usage: true } }
+        : {}),
       messages,
       tools: dialogue
         ? undefined

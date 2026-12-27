@@ -349,11 +349,14 @@ test("an entered key is checked and used although Windows has one too", async ()
   checks[1].resolve();
   await accepted;
   assert.equal(writes[0].provider, "deepseek");
-  const saved = Buffer.from(writes[0].deepseekSecret, "base64").toString();
+  const saved = Buffer.from(
+    writes[0].apiKeys.deepseekSecret[0].secret,
+    "base64",
+  ).toString();
   assert.equal(saved, "sk-entered");
   assert.ok(!JSON.stringify(writes).includes(env.DEEPSEEK_API_KEY));
   invoke("forgetKey");
-  assert.equal(writes[1].deepseekSecret, undefined);
+  assert.equal(writes[1].apiKeys.deepseekSecret, undefined);
   assert.equal(writes[1].enteredKeys, undefined);
 });
 
@@ -371,7 +374,7 @@ test("an earlier check cannot undo a newer model, key or setup progress", async 
   const saved = writes.at(-1);
   assert.equal(saved.models.openai, "second");
   assert.equal(
-    Buffer.from(saved.secret, "base64").toString(),
+    Buffer.from(saved.apiKeys.secret[0].secret, "base64").toString(),
     "synthetic-second",
   );
   assert.equal(saved.preferences, "Current instructions");

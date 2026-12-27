@@ -261,6 +261,15 @@ const pages = {
         prefs.configured ? aiStatus() : tr("Not set up yet"),
         { value: tr("Switch") },
       ),
+      prefs.keys?.length > 0 &&
+        section(
+          "keys",
+          tr("API keys"),
+          tr("{count} keys · auto-switch {state}", {
+            count: prefs.keys.length,
+            state: prefs.autoSwitchKeys ? tr("on") : tr("off"),
+          }),
+        ),
       list.length > 0 && h(".lab", null, tr("Model")),
       list.length > 0 &&
         choices(
@@ -316,6 +325,109 @@ const pages = {
         ),
     ];
   },
+  keys() {
+    const token = prefs.token;
+    const byId = Object.fromEntries(
+      (token?.keys || []).map((key) => [key.id, key]),
+    );
+    const run = (action, data) =>
+      attempt(async () => {
+        applyPrefs(await sky.invoke("keys", action, data));
+        go("keys");
+      })();
+    const nameInput = h("input.find", {
+      placeholder: tr("Key name, like Key 2"),
+      "aria-label": tr("Key name"),
+    });
+    const keyInput = h("input.find", {
+      type: "password",
+      placeholder: tr("Paste another API key"),
+      "aria-label": tr("API key"),
+      autocomplete: "off",
+    });
+    const limitInput = h("input.find", {
+      type: "number",
+      min: "1",
+      placeholder: tr("Token limit, optional"),
+      "aria-label": tr("Token limit"),
+    });
+    return [
+      tip(
+        tr(
+          "Keys stay encrypted on {computer}. Only the active key is sent to {service}.",
+          { computer: here(), service: tr(serviceName(prefs.provider)) },
+        ),
+      ),
+      toggles(
+        tr("Auto-switch keys"),
+        tr("Same provider, limit ends → next key"),
+        prefs.autoSwitchKeys,
+        attempt((on) =>
+          sky.invoke("keys", "autoSwitch", { on }).then(applyPrefs),
+        ),
+      ),
+      ...(prefs.keys || []).map((key) => {
+        const usage = byId[key.id];
+        const detail =
+          key.state === "limit-over" || usage?.state === "limit-over"
+            ? tr("limit over")
+            : usage?.left !== null && usage?.left !== undefined
+              ? usage.left.toLocaleString() + " " + tr("left")
+              : usage?.knownRequests
+                ? usage.used.toLocaleString() + " " + tr("used")
+                : tr("tokens unknown yet");
+        const name = h("input.find", {
+          value: key.name,
+          "aria-label": tr("Key name"),
+        });
+        const limit = h("input.find", {
+          type: "number",
+          min: "1",
+          value: key.limit ?? "",
+          placeholder: tr("Token limit, optional"),
+          "aria-label": tr("Token limit"),
+        });
+        return h(
+          "div",
+          null,
+          row(
+            key.name + (key.active ? " · " + tr("active") : ""),
+            detail,
+            key.source === "saved" &&
+              !key.active &&
+              btn("sec", tr("Use"), () => run("activate", { keyId: key.id })),
+          ),
+          key.source === "saved" && name,
+          key.source === "saved" && limit,
+          key.source === "saved" &&
+            h(
+              ".two",
+              null,
+              btn("sec", tr("Save"), () =>
+                run("update", {
+                  keyId: key.id,
+                  name: name.value,
+                  limit: limit.value ? Number(limit.value) : null,
+                }),
+              ),
+              btn("sec", tr("Remove"), () => run("remove", { keyId: key.id })),
+            ),
+        );
+      }),
+      h(".lab", null, tr("Add a key")),
+      nameInput,
+      keyInput,
+      limitInput,
+      btn("pri", tr("Add key"), () =>
+        run("add", {
+          key: keyInput.value,
+          name: nameInput.value,
+          limit: limitInput.value ? Number(limitInput.value) : null,
+        }),
+      ),
+    ];
+  },
+
   models() {
     const list = h("div", null, tip(tr("Looking…")));
     const find = h("input.find", {
@@ -716,6 +828,7 @@ const pages = {
 const titles = {
   ai: ["Your AI", "main"],
   models: ["More models", "ai"],
+  keys: ["API keys", "ai"],
   switch: ["Switch AI", "ai"],
   voice: ["Voice", "main"],
   language: ["Language", "voice"],
@@ -919,7 +1032,7 @@ function applyPrefs(next) {
   if (
     !page ||
     recording ||
-    ["instructions", "models", "language"].includes(page)
+    ["instructions", "models", "language", "keys"].includes(page)
   )
     return;
   const top = $("settings").scrollTop;

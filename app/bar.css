@@ -1,11 +1,15 @@
 /* The bar and the sheet that opens below it. See design/COMPONENTS.md. */
 #bar {
-  --command-height: 42px;
-  border-radius: var(--radius-sheet);
+  --command-height: 44px;
+  /* Approved fork look: black pill, thin blue outline. This conflicts
+     with DESIGN.md night-blue surface and Windows corner tokens. */
+  background: var(--color-well);
+  border: 1px solid var(--color-sky);
+  border-radius: calc(var(--command-height) / 2);
   margin: 0 auto;
   overflow: hidden;
   transition: width var(--motion-move) var(--ease-out);
-  width: 240px;
+  width: 300px;
 }
 #command {
   align-items: center;
@@ -83,6 +87,153 @@
   white-space: nowrap;
 }
 
+@keyframes token-breathe {
+  0%,
+  100% {
+    opacity: 0.86;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.018);
+  }
+}
+#token-ring {
+  animation: token-breathe 4.6s ease-in-out infinite;
+  flex: none;
+  height: 36px;
+  position: relative;
+  width: 36px;
+}
+#token-ring svg {
+  height: 36px;
+  transform: rotate(-90deg);
+  width: 36px;
+}
+#token-ring circle {
+  fill: none;
+  stroke-width: 3;
+}
+.ring-track {
+  stroke: var(--color-fill);
+}
+.ring-value {
+  stroke: var(--color-sky);
+  stroke-dasharray: 100;
+  stroke-dashoffset: var(--ring-offset, 100);
+  stroke-linecap: round;
+  transition: stroke-dashoffset var(--motion-move) var(--ease-out);
+}
+#token-percent {
+  display: grid;
+  font-size: var(--size-caption);
+  font-weight: 700;
+  inset: 0;
+  place-items: center;
+  position: absolute;
+}
+@media (prefers-reduced-motion: reduce) {
+  #token-ring,
+  .token-panel > div {
+    min-width: 0;
+  }
+  .token-big-ring {
+    animation: none;
+  }
+}
+.token-panel {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: 118px 1fr;
+}
+.token-big-ring {
+  animation: token-breathe 4.6s ease-in-out infinite;
+  height: 112px;
+  position: relative;
+  width: 112px;
+}
+.token-big-ring svg {
+  height: 112px;
+  transform: rotate(-90deg);
+  width: 112px;
+}
+.token-big-ring circle {
+  fill: none;
+  stroke-width: 7;
+}
+.token-center {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  inset: 0;
+  justify-content: center;
+  position: absolute;
+  text-align: center;
+}
+.token-center b {
+  font-size: var(--size-title);
+}
+.token-center small,
+.token-sub {
+  color: var(--color-text-2);
+  font-size: var(--size-caption);
+}
+.token-model {
+  font-size: var(--size-heading);
+  font-weight: 700;
+}
+.token-stats {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: repeat(3, 1fr);
+  margin-top: var(--space-3);
+}
+.token-stats b {
+  display: block;
+}
+.token-stats span {
+  color: var(--color-text-2);
+  font-size: var(--size-caption);
+}
+.token-keys {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: repeat(3, 1fr);
+  margin-top: var(--space-3);
+}
+.token-key {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--color-fill);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-tile);
+  padding: var(--space-2);
+  text-align: center;
+}
+.token-key small {
+  color: var(--color-text-2);
+  display: block;
+  font-size: var(--size-caption);
+}
+.token-key.active {
+  border-color: var(--color-sky);
+}
+.token-key.limit-over {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.token-queue {
+  display: flex;
+  font-size: var(--size-caption);
+  gap: var(--space-3);
+  justify-content: space-between;
+  margin-top: var(--space-3);
+  text-align: center;
+}
+.token-queue b {
+  display: block;
+  font-size: var(--size-label);
+}
 #sheet,
 #settings {
   max-height: calc(var(--room) - var(--command-height));
@@ -96,6 +247,10 @@
   padding-bottom: 8px;
 }
 /* The same page change hides the command and frees its space for the list. */
+#bar:has(#sheet:not([hidden])),
+#bar:has(#settings:not([hidden])) {
+  border-radius: var(--radius-sheet);
+}
 #bar.paged {
   --command-height: 0px;
 }

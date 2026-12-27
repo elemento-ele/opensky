@@ -178,6 +178,10 @@ function wholeMessage(result) {
   )
     invalid();
   if (cut) throw cutOffReply();
+  // Provider-reported usage rides along for accounting; the caller removes
+  // it before the message joins the history sent back to the provider.
+  if (result.usage && typeof result.usage === "object")
+    message.usage = result.usage;
   return message;
 }
 
@@ -198,11 +202,13 @@ async function readMessage(response, signal, onText, label = "the model") {
 
   const message = { role: "assistant", content: null };
   const calls = [];
+  let usage;
   let generation;
   for await (const chunk of events(response.body, signal)) {
     signal?.throwIfAborted();
     if (chunk?.error != null || chunk?.type === "error")
       throw Error("The model stream failed.");
+    if (chunk?.usage && typeof chunk.usage === "object") usage = chunk.usage;
     if (!Array.isArray(chunk?.choices)) invalid();
     if (!chunk.choices.length) continue; // usage only
     if (chunk.id != null) {
@@ -265,6 +271,7 @@ async function readMessage(response, signal, onText, label = "the model") {
         throw wrongCall();
       message.tool_calls = calls;
     } else if (choice.finish_reason !== "stop") invalid();
+    if (usage) message.usage = usage;
     return message;
   }
   throw new IncompleteResponseError("The model response ended early.");

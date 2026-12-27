@@ -86,6 +86,12 @@ const {
   modelSettings,
   credentials,
   readKey,
+  readKeyEntry,
+  keyMetadata,
+  addApiKey,
+  updateApiKey,
+  removeApiKey,
+  setActiveApiKey,
   saveConfig,
   forgetKey,
   codexModels,
@@ -108,6 +114,7 @@ const { computerCheck, desktopCommand } = require("./diagnostics");
 const { setOption } = require("./options");
 const { checkKey, inspectServer, localServer } = require("./connections");
 const { trouble, unanswered, unsure } = require("./trouble");
+const tokenUsage = require("./token-usage");
 const { serviceName, isLive } = require("./ai");
 const { Hotkey, labels } = require("./hotkey");
 const { useConnectorFolder, installConnector } = require("./connector");
@@ -893,6 +900,153 @@ function change(name, value) {
   refreshSettings();
   return settings();
 }
+
+// Token panel data. Only real, provider-reported usage and limits the
+// person set; anything else stays unknown instead of becoming a number.
+const exhaustedKeys = new Set();
+const knownContexts = new Map();
+function tokenPanel() {
+  const connection = provider();
+  const model = modelSettings(config, providerEnv)[connection] || chosen;
+  const keys = keyMetadata(config, connection, providerEnv).map((key) => {
+    const used = tokenUsage.usedFor(
+      config.tokenUsage,
+      slots[connection],
+      key.id,
+    );
+    const left = tokenUsage.quotaLeft(key.limit, used.total);
+    return {
+      ...key,
+      used: used.total,
+      requests: used.requests,
+      knownRequests: used.knownRequests,
+      left,
+      state: key.active
+        ? "active"
+        : exhaustedKeys.has(slots[connection] + ":" + key.id) || left === 0
+          ? "limit-over"
+          : "ready",
+    };
+  });
+  const today = tokenUsage.todayFor(
+    config.tokenUsage,
+    slots[connection],
+    keys.map((key) => key.id),
+  );
+  const last = config.tokenUsage?.lastContext;
+  const context =
+    last && last.provider === connection && last.model === model
+      ? tokenUsage.contextState(
+          knownContexts.get(model) || config.contextSizes?.[model],
+          last.input,
+        )
+      : null;
+  const active = keys.find((key) => key.active);
+  const next = tokenUsage.nextReadyKey(
+    keys,
+    active?.id,
+    keys.filter((key) => key.state === "limit-over").map((key) => key.id),
+  );
+  const backup = Object.keys(slots).find(
+    (id) =>
+      slots[id] !== slots[connection] &&
+      (config[slots[id]] ||
+        config.apiKeys?.[slots[id]]?.length ||
+        providerEnv[
+          {
+            openai: "OPENAI_API_KEY",
+            google: "GEMINI_API_KEY",
+            gemini: "GEMINI_API_KEY",
+            openrouter: "OPENROUTER_API_KEY",
+            routerlive: "OPENROUTER_API_KEY",
+            vercel: "AI_GATEWAY_API_KEY",
+            deepseek: "DEEPSEEK_API_KEY",
+            trustedrouter: "TRUSTEDROUTER_API_KEY",
+            custom: "OPENSKY_CUSTOM_API_KEY",
+            api: "OPENAI_API_KEY",
+          }[id]
+        ]),
+  );
+  return {
+    provider: connection,
+    model,
+    autoSwitch: config.autoSwitchKeys !== false,
+    keys,
+    today,
+    context,
+    lastInput: last?.provider === connection ? last.input : null,
+    modelSince: config.tokenUsage?.modelSince?.at || null,
+    switches: (config.tokenUsage?.switches || []).slice(-5),
+    queue: {
+      now: active ? { model, keyId: active.id, keyName: active.name } : null,
+      next: next ? { model, keyId: next.id, keyName: next.name } : null,
+      backup: backup ? { provider: backup } : null,
+    },
+    allLeft:
+      keys.every((key) => key.left !== null) && keys.length
+        ? keys.reduce((sum, key) => sum + key.left, 0)
+        : null,
+  };
+}
+function recordUsage(usage, keyId) {
+  const connection = provider();
+  if (!slots[connection]) return;
+  const model = modelSettings(config, providerEnv)[connection] || chosen;
+  const id =
+    keyId ||
+    keyMetadata(config, connection, providerEnv).find((key) => key.active)?.id;
+  if (!id) return;
+  let next = tokenUsage.recordUsage(config.tokenUsage, {
+    provider: slots[connection],
+    keyId: id,
+    model,
+    usage,
+  });
+  const known = tokenUsage.normalizeUsage(usage);
+  if (known?.input !== null && known?.input !== undefined)
+    next = {
+      ...next,
+      lastContext: { provider: connection, model, input: known.input },
+    };
+  write({ ...config, tokenUsage: next });
+  refreshSettings();
+}
+// Rotate to the next saved key of the same service after a quota refusal.
+// Never another provider, never when auto-switch is off.
+function rotateKey() {
+  if (config.autoSwitchKeys === false) return null;
+  const connection = provider();
+  if (!slots[connection]) return null;
+  const keys = keyMetadata(config, connection, providerEnv);
+  const active = keys.find((key) => key.active);
+  if (!active) return null;
+  exhaustedKeys.add(slots[connection] + ":" + active.id);
+  const next = tokenUsage.nextReadyKey(
+    keys,
+    active.id,
+    keys
+      .filter((key) => exhaustedKeys.has(slots[connection] + ":" + key.id))
+      .map((key) => key.id),
+  );
+  if (!next || next.source !== "saved") return null;
+  const model = modelSettings(config, providerEnv)[connection] || chosen;
+  let updated = setActiveApiKey(config, connection, next.id, providerEnv);
+  updated = {
+    ...updated,
+    tokenUsage: tokenUsage.recordSwitch(updated.tokenUsage, {
+      provider: slots[connection],
+      model,
+      from: active.id,
+      to: next.id,
+    }),
+  };
+  write(updated);
+  refreshSettings();
+  return {
+    key: readKeyEntry(connection, config, safeStorage, providerEnv, next.id),
+    keyId: next.id,
+  };
+}
 function settings() {
   if (waylandOnly)
     return {
@@ -917,6 +1071,9 @@ function settings() {
     models: modelSettings(config, providerEnv),
     locale,
     credentials: credentials(config, providerEnv),
+    keys: keyMetadata(config, connection, providerEnv),
+    autoSwitchKeys: config.autoSwitchKeys !== false,
+    token: tokenPanel(),
     customBaseUrl: config.customBaseUrl || "",
     // Who turns speech into text: this computer or the AI itself.
     hears: hearsDirectly() ? "ai" : "here",
@@ -1208,6 +1365,63 @@ handle("forgetKey", () => {
   refreshSettings();
   return settings();
 });
+handle("keys", async (action, data = {}) => {
+  const connection = provider();
+  if (!slots[connection]) throw Error("This AI does not use an API key.");
+  if (action === "autoSwitch") {
+    write({ ...config, autoSwitchKeys: data.on === true });
+    refreshSettings();
+    return settings();
+  }
+  if (action === "add") {
+    const key = typeof data.key === "string" ? data.key.trim() : "";
+    if (!key) throw Error("Enter the API key first.");
+    // Prove the key works before saving it, like a new connection.
+    if (connection !== "custom") {
+      const model = modelSettings(config, providerEnv)[connection];
+      await checkKey(connection, model, key).catch((error) => {
+        throw error.text ? Error(tr(error.text, error.values)) : error;
+      });
+    }
+    write(
+      addApiKey(
+        config,
+        connection,
+        { key, name: data.name, limit: data.limit },
+        safeStorage,
+        providerEnv,
+      ),
+    );
+    exhaustedKeys.clear();
+    stop();
+    refreshSettings();
+    return settings();
+  }
+  if (action === "remove") {
+    write(removeApiKey(config, connection, data.keyId));
+    exhaustedKeys.clear();
+    stop();
+    refreshSettings();
+    return settings();
+  }
+  if (action === "activate") {
+    write(setActiveApiKey(config, connection, data.keyId, providerEnv));
+    stop();
+    refreshSettings();
+    return settings();
+  }
+  if (action === "update") {
+    write(
+      updateApiKey(config, connection, data.keyId, {
+        name: data.name,
+        limit: data.limit,
+      }),
+    );
+    refreshSettings();
+    return settings();
+  }
+  throw Error("Unknown key action.");
+});
 handle("inspectServer", (address, key, name) =>
   inspectServer(
     address,
@@ -1228,7 +1442,12 @@ let routerList;
 handle("models", async () => {
   const id = provider();
   const list = {
-    openrouter: async () => (routerList = await catalog()),
+    openrouter: async () => {
+      routerList = await catalog();
+      for (const m of routerList)
+        if (m.context) knownContexts.set(m.id, m.context);
+      return routerList;
+    },
     trustedrouter: trustedRouterModels,
     vercel: gatewayModels,
     deepseek: async () =>
@@ -3273,6 +3492,9 @@ function connect() {
     }, 600);
   }
   const client = new Client(key, {
+    keyId: keyMetadata(config, mode, providerEnv).find((k) => k.active)?.id,
+    onUsage: (usage, keyId) => recordUsage(usage, keyId),
+    rotateKey: async () => rotateKey(),
     prepare,
     tr: trace,
     provider: mode,
@@ -3406,6 +3628,7 @@ function connect() {
       return hide ?? showStop();
     },
     error: (message) => {
+      if (tokenUsage.quotaMessage(message)) rotateKey();
       if (waiting || voice) return stop(message);
       // Nothing was asked of it. An answer stays, and the next request
       // connects again.

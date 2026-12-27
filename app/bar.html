@@ -20,10 +20,10 @@
         <input
           id="prompt"
           dir="auto"
-          placeholder="Ask Opensky…"
+          placeholder="Control computer"
           autocomplete="off"
           spellcheck="false"
-          aria-label="Ask Opensky"
+          aria-label="Control computer"
         />
         <span id="words" dir="auto" hidden></span>
         <i id="mark" class="st" hidden></i>
@@ -45,6 +45,24 @@
           aria-label="Close"
           hidden
         ></button>
+        <button
+          id="token-ring"
+          type="button"
+          title="Tokens and keys"
+          aria-label="Tokens and keys"
+        >
+          <svg viewBox="0 0 36 36" aria-hidden="true">
+            <circle class="ring-track" cx="18" cy="18" r="15.5"></circle>
+            <circle
+              class="ring-value"
+              cx="18"
+              cy="18"
+              r="15.5"
+              pathLength="100"
+            ></circle>
+          </svg>
+          <span id="token-percent">—</span>
+        </button>
         <button
           id="go"
           class="rnd mic"

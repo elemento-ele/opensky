@@ -178,7 +178,7 @@ app.whenReady().then(() => {
 function checkCompactBounds(bar) {
   const bounds = bar.getBounds();
   if (process.platform !== "win32") {
-    assert.deepEqual([bounds.width, bounds.height], [240, 42]);
+    assert.deepEqual([bounds.width, bounds.height], [300, 46]);
     return;
   }
 
@@ -193,7 +193,7 @@ function checkCompactBounds(bar) {
   const [left, top, right, bottom] = rect;
   assert.deepEqual(
     [right - left, bottom - top],
-    [Math.round(240 * scaleFactor), Math.round(42 * scaleFactor)],
+    [Math.round(300 * scaleFactor), Math.round(46 * scaleFactor)],
   );
 }
 
@@ -233,7 +233,9 @@ app
         "Timeout waiting for " +
           code +
           " " +
-          (await run("JSON.stringify([mode, said, document.body.innerText])")),
+          (await run(
+            "JSON.stringify([mode, said, innerWidth, innerHeight, hint, input.value, document.body.innerText])",
+          )),
       );
     };
     // The environment names a server, so nothing is missing at first. Setup
@@ -401,7 +403,7 @@ app
       `);
       await check("innerWidth === 352 && Math.abs(innerHeight - 296) <= 1");
       await check(
-        '$("settings").offsetHeight === 254 && getComputedStyle($("sheet")).maxHeight === "254px"',
+        '$("settings").offsetHeight === 252 && getComputedStyle($("sheet")).maxHeight === "252px"',
       );
       assert.deepEqual(
         await run(`[1416, 876, 320].map(height => {
@@ -410,9 +412,9 @@ app
           return ["settings", "sheet"].map(id => getComputedStyle($(id)).maxHeight);
         })`),
         [
-          ["1350px", "1350px"],
-          ["810px", "810px"],
-          ["254px", "254px"],
+          ["1348px", "1348px"],
+          ["808px", "808px"],
+          ["252px", "252px"],
         ],
       );
       // Restoring a page can read layout before the next resize callback.
@@ -431,7 +433,7 @@ app
         })()`),
         [
           [0, 296, "296px"],
-          [42, 254, "254px"],
+          [44, 252, "252px"],
         ],
       );
       const layout = () =>
@@ -456,7 +458,7 @@ app
       );
       // Each Back step returns to the row that opened that page.
       const before = await layout();
-      assert.equal(before.command, 42);
+      assert.equal(before.command, 44);
       // At a display size such as 125%, these end between two pixels.
       const end = before.content - before.height;
       assert(Math.abs(before.top - end) <= 1, `${before.top}, not ${end}`);
@@ -500,8 +502,8 @@ app
       await run('$("settings").querySelector(".head button").click()');
       assert(await run("document.activeElement === " + row("More")));
       const shorter = await layout();
-      assert.equal(shorter.height, 194);
-      assert.equal(shorter.command, 42);
+      assert.equal(shorter.height, 192);
+      assert.equal(shorter.command, 44);
       assert(shorter.top > before.top && shorter.bottom < 1);
       // Back can grow the page before the native window has caught up.
       await run(row("More") + ".click()");
@@ -512,7 +514,7 @@ app
           $("settings").querySelector(".head button").click();
           [$("command").getBoundingClientRect().top, $("settings").offsetHeight];
         `),
-        [0, 254],
+        [1, 252],
       );
       await check("Math.abs(innerHeight - 296) <= 1");
       assert.deepEqual(await layout(), before);
@@ -1220,7 +1222,7 @@ app
     // The renderer and the frameless native window must agree on the size.
     // An invisible larger window could still intercept desktop clicks.
     await run('over = false; closeSheet(); show("idle")');
-    await check("innerWidth === 240 && innerHeight === 42");
+    await check("innerWidth === 300 && innerHeight === 46");
     checkCompactBounds(bar);
     await run('finish({ kind: "reply", text: "مرحبا ".repeat(200) })');
     await check("innerHeight > 200 && innerHeight < 340 && innerWidth === 352");
@@ -1276,7 +1278,7 @@ app
     );
     await until(() => !bar.isVisible(), "Esc to close the reply, then hide");
     secondLaunch([], false);
-    await check('$("sheet").hidden && innerHeight === 42');
+    await check('$("sheet").hidden && innerHeight === 46');
     await run('finish({ kind: "reply", text: "Over budget. ".repeat(200) })');
     await check(`${reply}.scrollHeight > ${reply}.clientHeight`);
     await run(`${reply}.scrollTop = ${reply}.scrollHeight`);
@@ -1287,13 +1289,13 @@ app
     await until(() => !bar.isVisible(), "Close to hide the reply and bar");
     secondLaunch([], false);
     await check(
-      '$("sheet").hidden && innerWidth === 240 && innerHeight === 42',
+      '$("sheet").hidden && innerWidth === 300 && innerHeight === 46',
     );
     await run('$("gear").click()');
     await check('innerWidth === 352 && page === "main"');
     await run('$("gear").click()');
     await check(
-      "innerWidth === 240 && innerHeight === 42 && document.activeElement === input",
+      "innerWidth === 300 && innerHeight === 46 && document.activeElement === input",
     );
     console.log("Compact bar, long reply and settings round trip passed");
     await send("label مرحبًا");
@@ -1320,7 +1322,9 @@ app
         };
         await run('sky.invoke("set", "voice", true)');
         await run('over = false; closeSheet(); show("idle")');
-        await check('innerWidth === 240 && !$("go").hidden');
+        await check(
+          'innerWidth === 300 && panel.offsetWidth === 300 && !$("go").hidden',
+        );
         // Check the actual hit target as Settings appears. The native window and
         // the microphone must both stay put, including with reduced motion.
         const micCenter = await run(`(() => {
@@ -1330,9 +1334,14 @@ app
         })()`);
         await check('$("gear").offsetWidth === 30');
         if (process.platform === "win32") checkCompactBounds(bar);
-        else assert.equal(bar.getBounds().width, 240);
-        await check(
-          `!$("go").hidden && $("go").contains(document.elementFromPoint(${micCenter}, 21))`,
+        else assert.equal(bar.getBounds().width, 300);
+        assert(
+          await run(
+            `!$("go").hidden && $("go").contains(document.elementFromPoint(${micCenter}, 23))`,
+          ),
+          await run(
+            `JSON.stringify([$("go").getBoundingClientRect().x, $("go").getBoundingClientRect().width, $("token-ring").getBoundingClientRect().x, document.elementFromPoint(${micCenter}, 23)?.id, document.elementFromPoint(${micCenter}, 23)?.className])`,
+          ),
         );
         // The bar can change while the button is down. That draws the icon
         // again, and Chromium drops a click whose first element is gone.
@@ -1731,7 +1740,7 @@ app
     await check('voice && audioReady && mode === "listening"');
     // Listening is visible and Stop is always in reach.
     await check(
-      'innerHeight === 42 && !$("wave").hidden && !$("stop").hidden && $("stop").getBoundingClientRect().right <= innerWidth',
+      'innerHeight === 46 && !$("wave").hidden && !$("stop").hidden && $("stop").getBoundingClientRect().right <= innerWidth',
     );
     bar.webContents.send("ui", "partial", "where did I go over budget");
     await check(
@@ -1899,9 +1908,9 @@ app
     }
     // The bar and its settings follow the language of the computer.
     for (const [locale, ask, language] of [
-      ["ko-KR", "Opensky에 요청하세요…", "ko"],
-      ["zh-Hans", translate("zh-Hans", "Ask Opensky…"), "zh-Hans"],
-      ["zh-Hant", translate("zh-Hant", "Ask Opensky…"), "zh-Hant"],
+      ["ko-KR", "컴퓨터 제어", "ko"],
+      ["zh-Hans", translate("zh-Hans", "Control computer"), "zh-Hans"],
+      ["zh-Hant", translate("zh-Hant", "Control computer"), "zh-Hant"],
     ]) {
       await run(
         `setUiLanguage("${locale}"); prefs.locale = "${locale}"; applyPrefs(prefs)`,
