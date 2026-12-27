@@ -2,7 +2,13 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { local, validate, tool, programs } = require("../app/commands");
-const { openWindowsApp } = require("../app/windows-apps");
+const {
+  openWindowsApp,
+  resolveWindowsApp,
+  openAnyWindowsApp,
+  normalizeAppName,
+  scoreAppMatch,
+} = require("../app/windows-apps");
 
 test("only Windows advertises and accepts these installed apps", () => {
   const names =
@@ -260,3 +266,306 @@ test(
     );
   },
 );
+
+/* Any installed app: synthetic fixtures only, injected sources. */
+
+const resolverEnv = {
+  APPDATA: "C:\\Users\\Test\\AppData\\Roaming",
+  ProgramData: "C:\\ProgramData",
+  ProgramFiles: "C:\\Program Files",
+  "ProgramFiles(x86)": "C:\\Program Files (x86)",
+  LOCALAPPDATA: "C:\\Users\\Test\\AppData\\Local",
+  USERPROFILE: "C:\\Users\\Test",
+  SystemRoot: "C:\\Windows",
+};
+const startMenu =
+  "C:\\Users\\Test\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs";
+const dir = (name) => ({ name, isDirectory: true });
+function listDirFrom(tree) {
+  const byLower = Object.fromEntries(
+    Object.entries(tree).map(([key, value]) => [key.toLowerCase(), value]),
+  );
+  return (folder) => byLower[folder.toLowerCase()] || [];
+}
+function resolverOpts(overrides = {}) {
+  return {
+    env: resolverEnv,
+    listDir: () => [],
+    readRegistry: async () => [],
+    storeApps: [],
+    exists: () => true,
+    ...overrides,
+  };
+}
+function recorder() {
+  const calls = [];
+  const run = (file, args, options) => {
+    calls.push({ file, args, options });
+    const child = new EventEmitter();
+    child.unref = () => {};
+    queueMicrotask(() => child.emit("spawn"));
+    return child;
+  };
+  return { calls, run };
+}
+
+test("normalize and score: exact beats starts-with beats contains", () => {
+  assert.equal(normalizeAppName(" Termius.exe "), "termius");
+  assert.equal(normalizeAppName("Visual Studio Code"), "visualstudiocode");
+  assert.equal(scoreAppMatch("termius", "Termius.exe"), 1000);
+  assert.ok(
+    scoreAppMatch("termi", "Termius") > scoreAppMatch("mius", "Termius"),
+  );
+  assert.ok(scoreAppMatch("termius", "Termius Helper") >= 400);
+  assert.ok(scoreAppMatch("termiux", "Termius") >= 400); // one typo
+  assert.equal(scoreAppMatch("termius", "Notepad"), 0);
+});
+
+test("Termius resolves from a Start Menu shortcut and opens via Explorer", async () => {
+  const shortcut = startMenu + "\\Termius.lnk";
+  const opts = resolverOpts({
+    listDir: listDirFrom({ [startMenu]: ["Termius.lnk", "Notepad.lnk"] }),
+  });
+  const resolved = await resolveWindowsApp("Termius", opts);
+  assert.equal(resolved.kind, "shortcut");
+  assert.equal(resolved.path, shortcut);
+  assert.equal(resolved.label, "Termius");
+
+  const { calls, run } = recorder();
+  const learned = [];
+  const opened = await openAnyWindowsApp("termius", {
+    ...opts,
+    run,
+    onLearn: (name, target) => learned.push([name, target]),
+  });
+  assert.equal(opened.kind, "shortcut");
+  assert.deepEqual(calls, [
+    {
+      file: "C:\\Windows\\explorer.exe",
+      args: [shortcut],
+      options: { detached: true, stdio: "ignore", shell: false },
+    },
+  ]);
+  assert.equal(learned.length, 1);
+  assert.equal(learned[0][0], "termius");
+  assert.equal(learned[0][1].path, shortcut);
+});
+
+test("fuzzy name finds Termius.exe under per-user Programs", async () => {
+  const programs = "C:\\Users\\Test\\AppData\\Local\\Programs";
+  const opts = resolverOpts({
+    listDir: listDirFrom({
+      [programs]: [dir("Termius")],
+      [programs + "\\Termius"]: [
+        "Termius.exe",
+        "Termius Helper.exe",
+        "Uninstall Termius.exe",
+      ],
+    }),
+  });
+  for (const query of ["termius", "Termi", "termiux"]) {
+    const resolved = await resolveWindowsApp(query, opts);
+    assert.equal(resolved.kind, "exe", query);
+    assert.equal(resolved.path, programs + "\\Termius\\Termius.exe", query);
+    assert.equal(resolved.exe, "Termius.exe", query);
+  }
+  const { calls, run } = recorder();
+  await openAnyWindowsApp("termius", { ...opts, run });
+  assert.equal(calls[0].file, programs + "\\Termius\\Termius.exe");
+  assert.deepEqual(calls[0].args, []);
+  assert.equal(calls[0].options.shell, false);
+  assert.equal(calls[0].options.cwd, programs + "\\Termius");
+});
+
+test("helper and uninstaller executables are never the app", async () => {
+  const programs = "C:\\Users\\Test\\AppData\\Local\\Programs";
+  const opts = resolverOpts({
+    listDir: listDirFrom({
+      [programs]: [dir("Termius")],
+      [programs + "\\Termius"]: ["Uninstall Termius.exe", "crashpad.exe"],
+    }),
+  });
+  await assert.rejects(resolveWindowsApp("termius", opts), /was not found/);
+});
+
+test("Store apps resolve by AUMID and open through the Apps folder", async () => {
+  const opts = resolverOpts({
+    storeApps: [
+      {
+        name: "Calculator",
+        aumid: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+      },
+      { Name: "Termius", AppID: "Crystalnix.Termius_abc123!App" },
+    ],
+  });
+  const resolved = await resolveWindowsApp("termius", opts);
+  assert.equal(resolved.kind, "store");
+  assert.equal(resolved.aumid, "Crystalnix.Termius_abc123!App");
+
+  const { calls, run } = recorder();
+  await openAnyWindowsApp("Termius", { ...opts, run });
+  assert.equal(calls[0].file, "C:\\Windows\\explorer.exe");
+  assert.deepEqual(calls[0].args, [
+    "shell:AppsFolder\\Crystalnix.Termius_abc123!App",
+  ]);
+  assert.equal(calls[0].options.shell, false);
+});
+
+test("registry App Paths and uninstall entries resolve to the exe", async () => {
+  const appPaths = resolverOpts({
+    readRegistry: async () => [
+      { name: "Termius", path: "C:\\Apps\\Termius\\Termius.exe" },
+    ],
+  });
+  let resolved = await resolveWindowsApp("termius", appPaths);
+  assert.equal(resolved.kind, "exe");
+  assert.equal(resolved.path, "C:\\Apps\\Termius\\Termius.exe");
+  assert.equal(resolved.exe, "Termius.exe");
+  assert.equal(resolved.source, "registry");
+
+  const uninstall = resolverOpts({
+    readRegistry: async () => [
+      {
+        name: "Termius",
+        displayIcon: '"C:\\Apps\\Termius\\Termius.exe",0',
+        installLocation: "C:\\Apps\\Termius",
+      },
+      { name: "Other", installLocation: "C:\\Apps\\Other" },
+    ],
+  });
+  resolved = await resolveWindowsApp("Termius", uninstall);
+  assert.equal(resolved.path, "C:\\Apps\\Termius\\Termius.exe");
+
+  const locationOnly = resolverOpts({
+    listDir: listDirFrom({
+      "C:\\Apps\\Termius": ["Termius.exe", "Uninstall.exe"],
+    }),
+    readRegistry: async () => [
+      { name: "Termius", installLocation: "C:\\Apps\\Termius" },
+    ],
+  });
+  resolved = await resolveWindowsApp("termius", locationOnly);
+  assert.equal(resolved.path, "C:\\Apps\\Termius\\Termius.exe");
+});
+
+test("default registry reader parses reg.exe App Paths output", async () => {
+  const output = [
+    "",
+    "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Termius.exe",
+    "    (Default)    REG_SZ    C:\\Apps\\Termius\\Termius.exe",
+    "    Path    REG_SZ    C:\\Apps\\Termius",
+    "",
+  ].join("\r\n");
+  const opts = resolverOpts({
+    readRegistry: undefined,
+    platform: "win32",
+    execFile(file, args, options, callback) {
+      assert.equal(file, "reg.exe");
+      assert.equal(options.shell, false);
+      callback(
+        null,
+        args[1].startsWith("HKCU") && args[1].includes("App Paths")
+          ? output
+          : "",
+      );
+    },
+  });
+  delete opts.readRegistry;
+  const resolved = await resolveWindowsApp("termius", opts);
+  assert.equal(resolved.path, "C:\\Apps\\Termius\\Termius.exe");
+  assert.equal(resolved.source, "registry");
+});
+
+test("learned target wins over Start Menu; stale learned falls through", async () => {
+  const opts = resolverOpts({
+    learned: { termius: "D:\\Portable\\Termius.exe" },
+    listDir: listDirFrom({ [startMenu]: ["Termius.lnk"] }),
+  });
+  let resolved = await resolveWindowsApp("Termius", opts);
+  assert.equal(resolved.path, "D:\\Portable\\Termius.exe");
+  assert.equal(resolved.source, "learned");
+
+  resolved = await resolveWindowsApp("termius", {
+    ...opts,
+    exists: () => false,
+  });
+  assert.equal(resolved.kind, "shortcut");
+  assert.equal(resolved.source, "start-menu");
+
+  resolved = await resolveWindowsApp("termius", {
+    ...resolverOpts(),
+    learned: { Termius: { aumid: "Crystalnix.Termius_abc123!App" } },
+  });
+  assert.equal(resolved.kind, "store");
+  assert.equal(resolved.aumid, "Crystalnix.Termius_abc123!App");
+});
+
+test("portable exe on the Desktop is the last fallback", async () => {
+  const opts = resolverOpts({
+    listDir: listDirFrom({
+      "C:\\Users\\Test\\Desktop": ["Termius.exe"],
+      "C:\\Users\\Test\\Downloads": ["notes.txt"],
+    }),
+  });
+  const resolved = await resolveWindowsApp("termius", opts);
+  assert.equal(resolved.path, "C:\\Users\\Test\\Desktop\\Termius.exe");
+  assert.equal(resolved.source, "portable");
+});
+
+test("not found says what was searched, never that it is unlisted", async () => {
+  await assert.rejects(resolveWindowsApp("Termius", resolverOpts()), {
+    message:
+      "Termius was not found. Searched Start Menu, installed apps, Program Files, Store apps, Desktop and Downloads.",
+  });
+  const { run } = recorder();
+  await assert.rejects(openAnyWindowsApp("Termius", resolverOpts({ run })), {
+    message:
+      "Termius was not found. Searched Start Menu, installed apps, Program Files, Store apps, Desktop and Downloads.",
+  });
+});
+
+test("paths and unsafe learned values cannot become launch commands", async () => {
+  for (const name of ["C:\\Apps\\Termius.exe", "termius; calc", "../termius"])
+    await assert.rejects(
+      openAnyWindowsApp(name, resolverOpts({ run: assert.fail })),
+      /was not found/,
+    );
+  for (const learned of [
+    { termius: "C:\\Apps\\..\\evil.exe" },
+    { termius: "relative\\Termius.exe" },
+    { termius: "C:\\Apps\\Termius.bat" },
+    { termius: "\\\\server\\share\\Termius.exe" },
+  ])
+    await assert.rejects(
+      resolveWindowsApp("termius", resolverOpts({ learned })),
+      /was not found/,
+    );
+});
+
+test("known apps keep their fixed launch, then fall back to search", async () => {
+  const file = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+  const { calls, run } = recorder();
+  const opened = await openAnyWindowsApp("Google Chrome", {
+    ...resolverOpts({ run }),
+  });
+  assert.deepEqual(opened, {
+    label: "Google Chrome",
+    kind: "exe",
+    exe: "chrome.exe",
+    source: "known",
+  });
+  assert.equal(calls[0].file, file);
+
+  // Chrome missing from the standard place: a Start Menu shortcut still opens.
+  const fallback = recorder();
+  const viaShortcut = await openAnyWindowsApp("chrome", {
+    ...resolverOpts({
+      exists: () => false,
+      listDir: listDirFrom({ [startMenu]: ["Google Chrome.lnk"] }),
+      run: fallback.run,
+    }),
+  });
+  assert.equal(viaShortcut.kind, "shortcut");
+  assert.equal(viaShortcut.path, startMenu + "\\Google Chrome.lnk");
+  assert.deepEqual(fallback.calls[0].args, [startMenu + "\\Google Chrome.lnk"]);
+});

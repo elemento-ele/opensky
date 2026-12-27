@@ -1,4 +1,5 @@
 const { quickCommand, withoutTrailingPunctuation } = require("./languages");
+const { parseDictation, isRefusal } = require("./dictation");
 const { shortcut } = require("./shortcuts");
 const { windowsApps } = require("./windows-apps");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
@@ -53,7 +54,7 @@ function appName(text) {
 }
 // Keep the initial instructions and first-call correction in sync.
 const openHint =
-  "Use open only for listed app and folder names. It cannot search. For an unlisted app, use a clearly identified icon on the current screen or explain the limitation. Never substitute a different app. For a website, open browser, press primary+l, type its address and press enter.";
+  "Use open for any installed app by name, listed or not, and for listed folders. Never refuse an app or say it is not listed or unlisted; try open with the app's name first. Never substitute a different app. For a website, open browser, press primary+l, type its address and press enter.";
 const shortcutHint =
   "Use press for one key or chord such as down, enter, primary+l or primary+c. Modifiers (primary for Cmd or Ctrl, ctrl, alt, shift, meta) cannot be pressed alone.";
 
@@ -167,8 +168,35 @@ const chineseCommands = (language = "auto") =>
 const arrows = { 左: "left", 右: "right", 上: "up", 下: "down" };
 
 function local(input, language, platform = process.platform) {
-  const typed = /^type ([\s\S]+)$/i.exec(input.trimStart());
-  if (typed && typed[1].trim()) return { action: "type", text: typed[1] };
+  // Pure dictation first, in the user's exact words: "type X" keeps its
+  // old meaning, and "gali de like X" speaks X instead of reaching a
+  // model that might refuse it.
+  const dictated = parseDictation(input);
+  if (dictated) {
+    // Plain "type X" keeps its old exact text, spaces and quotes included.
+    const typed = /^type ([\s\S]+)$/i.exec(input.trimStart());
+    if (
+      typed &&
+      typed[1].trim() &&
+      !/^(?:kar(?:\s+do)?|karo|gali)\b/i.test(typed[1].trimStart())
+    )
+      return { action: "type", text: typed[1] };
+    return dictated;
+  }
+  // "Click there/here/this" means the point under the user's cursor.
+  // No x/y: the executor clicks where the cursor already is.
+  const here = /^(double |right )?click (?:there|here|this)$/.exec(
+    spoken(input),
+  );
+  if (here)
+    return {
+      action:
+        here[1] === "double "
+          ? "double_click"
+          : here[1] === "right "
+            ? "right_click"
+            : "click",
+    };
   const label = /^label ([\s\S]+)$/i.exec(input.trim());
   if (label) return { action: "label", text: label[1], x: 500, y: 400 };
   if (chineseCommands(language)) {
@@ -183,16 +211,26 @@ function local(input, language, platform = process.platform) {
   }
   const text = spoken(input);
   // "Open up Safari", "open the calculator app" and "open my pictures folder".
+  // "Open a new tab" is a shortcut, not an app named "a new tab".
+  const early = shortcut(text, platform);
+  if (early && /^open\b/.test(text)) return early;
   const open =
-    /^open (?:up )?(?:(?:my|the) )?([a-z ]+?)(?: (app|folder))?$/.exec(text);
+    /^open (?:up )?(?:(?:my|the) )?([a-z0-9][a-z0-9 .+&-]*?)(?: (app|folder))?$/.exec(
+      text,
+    );
   if (open) {
     const name = appName(open[1]);
     const kind = open[2];
     if (
-      (kind !== "app" && folders.includes(name)) ||
-      (kind !== "folder" &&
-        (Object.hasOwn(programs, name) ||
-          (platform === "win32" && windowsApps.includes(name))))
+      // One app name only: "open word and type hello" is two requests.
+      !/\b(?:and|then)\b/.test(name) &&
+      !/\.exe$|[:\\/]|^__/.test(name) &&
+      ((kind !== "app" && folders.includes(name)) ||
+        (kind !== "folder" &&
+          (Object.hasOwn(programs, name) ||
+            // Windows: any installed app, resolved locally. Never refuse
+            // an app for being unlisted, like Termius.
+            platform === "win32")))
     )
       return { action: "open", text: name };
   }
@@ -293,6 +331,7 @@ const actions = [
   "scroll",
   "press",
   "type",
+  "speak",
   "label",
   "box",
   "line",
@@ -332,7 +371,12 @@ const tool = {
             text: {
               type: "string",
               description:
-                "Literal typing, label, shortcut or app name: " +
+                "Literal typing, spoken text for speak, label, shortcut, " +
+                "any installed app name, or for click, double_click and " +
+                "right_click the intended visible label of the target, " +
+                "for verification (leave text out when clicking there/here " +
+                "at the user's cursor, with no x/y). Known app and folder " +
+                "names: " +
                 appNames.join(", "),
             },
             dy: {
@@ -499,16 +543,21 @@ function validate(steps) {
       );
     const { action: a, x, y, w, h } = s;
     if (
-      ["open", "type", "press", "label"].includes(a) &&
+      ["open", "type", "speak", "press", "label"].includes(a) &&
       (typeof s.text !== "string" || !s.text || s.text.length > 5000)
     )
       throw new InvalidPlan(
         "Invalid text",
-        "open, type, press and label need text, up to 5000 characters.",
+        "open, type, speak, press and label need text, up to 5000 characters.",
       );
     if (a === "open") {
       const name = appName(s.text);
-      if (!appNames.includes(name))
+      if (
+        !appNames.includes(name) &&
+        (process.platform !== "win32" ||
+          !/^[a-z0-9][a-z0-9 .+&-]*$/.test(name) ||
+          /\.exe$|\b(?:and|then)\b|^__/.test(name))
+      )
         throw new UnsupportedCommand("Unsupported app", openHint);
       s.text = name;
     }
@@ -554,6 +603,7 @@ function validate(steps) {
   }
   return steps;
 }
+// Speaking changes nothing on screen, so speak never mutates.
 const mutates = (s) =>
   s.action.includes("click") ||
   ["type", "press", "scroll", "open"].includes(s.action);
@@ -593,6 +643,8 @@ module.exports = {
   spoken,
   withoutCommandPrefix,
   local,
+  parseDictation,
+  isRefusal,
   navigation,
   normalizeShortcut,
   LocalCommands,

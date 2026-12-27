@@ -70,6 +70,27 @@ function recordUsage(state, { provider, keyId, model, usage, at }) {
   }
   bucket.lastModel = model || bucket.lastModel || "";
   bucket.lastAt = when.toISOString();
+  // Rolling TPM needs the time of each known total, not just day buckets.
+  // Only a total the provider reported (or input + output) is recorded;
+  // unknown usage adds no event, so TPM stays unknown instead of guessed.
+  const cutoff = when.getTime() - 864e5;
+  next.usageEvents = (
+    Array.isArray(next.usageEvents) ? next.usageEvents : []
+  ).filter((event) => {
+    const time = Date.parse(event?.at);
+    return Number.isFinite(time) && time >= cutoff;
+  });
+  if (known && known.total !== null) {
+    next.usageEvents.push({
+      at: when.toISOString(),
+      provider,
+      keyId,
+      model: model || "",
+      total: known.total,
+    });
+  }
+  if (next.usageEvents.length > 5000)
+    next.usageEvents = next.usageEvents.slice(-5000);
   next.modelSince ??= {};
   const sinceKey = `${provider}:${model || ""}:${keyId}`;
   if (next.modelSince.key !== sinceKey)
@@ -121,6 +142,51 @@ function todayFor(state, provider, keyIds, at = new Date()) {
     for (const field of Object.keys(out)) out[field] += bucket[field] || 0;
   }
   return out;
+}
+
+// Tokens per minute for one exact provider + key + model, over the rolling
+// last 60 seconds: (at - 60s, at]. `tpm` is null when no known usage event
+// for that exact combo exists at or before `at`; once one is known, an empty
+// window is a real 0. `events` counts the events inside the window.
+function tpmFor(state, { provider, keyId, model, at } = {}) {
+  const when = at ? new Date(at) : new Date();
+  const end = Number.isFinite(when.getTime()) ? when.getTime() : Date.now();
+  const start = end - 60e3;
+  let known = false;
+  let events = 0;
+  let tpm = 0;
+  for (const event of Array.isArray(state?.usageEvents)
+    ? state.usageEvents
+    : []) {
+    if (
+      event?.provider !== provider ||
+      event?.keyId !== keyId ||
+      (event?.model || "") !== (model || "") ||
+      typeof event?.total !== "number" ||
+      !Number.isFinite(event.total) ||
+      event.total < 0
+    )
+      continue;
+    const time = Date.parse(event.at);
+    if (!Number.isFinite(time) || time > end) continue;
+    known = true;
+    if (time > start) {
+      events += 1;
+      tpm += event.total;
+    }
+  }
+  return { tpm: known ? tpm : null, known, events };
+}
+
+// TPM limit for one key: the key's own limit first, then the per-model
+// limit from config. Only a positive number counts; anything else is no
+// limit, never a guessed one.
+function tpmLimitFor(key, config, model) {
+  const positive = (value) =>
+    typeof value === "number" && Number.isFinite(value) && value > 0
+      ? value
+      : null;
+  return positive(key?.tpmLimit) ?? positive(config?.tpmLimits?.[model]);
 }
 
 // Left is only honest against a limit the person set. No limit, no number.
@@ -201,6 +267,8 @@ module.exports = {
   recordSwitch,
   usedFor,
   todayFor,
+  tpmFor,
+  tpmLimitFor,
   quotaLeft,
   contextState,
   nextReadyKey,

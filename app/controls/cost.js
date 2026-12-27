@@ -1,9 +1,21 @@
 // Decides whether a mistake would cost something. Local facts come first: the
 // control's own name, the app in front and the key. A model can say that a step
 // pays, sends or deletes, and that only ever adds a question. It can't remove one.
+const { isCredentialName } = require("../permission-mode");
 const declared = ["pay", "delete", "run", "send", "move", "agree"];
 // The first match wins, so the most expensive reading is the one we ask about.
-const order = ["pay", "delete", "run", "send", "record", "move", "agree"];
+// A credential ("password") sits above send, so "Send password" still stops
+// in Turbo. Pay, delete and run stay above it: they say more.
+const order = [
+  "pay",
+  "delete",
+  "run",
+  "password",
+  "send",
+  "record",
+  "move",
+  "agree",
+];
 const effects = ["none", ...declared];
 
 // Words on buttons. Latin words need a boundary, so “Bookmarks” isn’t “Book”.
@@ -216,6 +228,13 @@ function cost(step, { item: target, app, platform = process.platform } = {}) {
     // Nothing on this computer or in the request says what this click does.
     else if (!item && step.effect !== "none") found.push("unknown");
   }
+  // A password, passcode, OTP or verification control is a hard stop,
+  // clicked, typed into or pressed in. A list entry named for one is
+  // content, not a credential box, so it stays out through `command`.
+  // The label a click claims to aim at counts too. Typed text never does.
+  if (isCredentialName(item?.name)) found.push("password");
+  if (action.includes("click") && isCredentialName(step.text))
+    found.push("password");
   if (action === "press") found.push(key(step, app, platform));
   if (action === "type" && /[\r\n]/.test(step.text))
     found.push(submits(step, app));
@@ -225,12 +244,13 @@ function cost(step, { item: target, app, platform = process.platform } = {}) {
   );
 }
 
-// A video playing on this computer could say “Allow”. Money, deletion and
-// terminal commands need a hand, and so do keys nobody knows. For a click that
-// nobody can name, the question shows a picture, and the voice is enough.
+// A video playing on this computer could say “Allow”. Money, deletion,
+// terminal commands and credentials need a hand, and so do keys nobody
+// knows. For a click that nobody can name, the question shows a picture,
+// and the voice is enough.
 function needsHand(step, kind) {
   return (
-    ["pay", "delete", "run"].includes(kind) ||
+    ["pay", "delete", "run", "password"].includes(kind) ||
     (kind === "unknown" && !step.action.includes("click"))
   );
 }

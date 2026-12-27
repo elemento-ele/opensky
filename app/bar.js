@@ -306,8 +306,14 @@ function tokenPanelNodes() {
           h(
             "div",
             null,
-            h("b", null, compactNumber(token.allLeft)),
-            h("span", null, tr("all keys left")),
+            h("b", null, compactNumber(token.tpm)),
+            h("span", null, tr("TPM · last 60s")),
+          ),
+          h(
+            "div",
+            null,
+            h("b", null, compactNumber(token.tpmLimit)),
+            h("span", null, tr("TPM limit")),
           ),
           h(
             "div",
@@ -325,6 +331,40 @@ function tokenPanelNodes() {
             tr("Same provider, limit ends → next key"),
             token.autoSwitch,
             (on) => sky.invoke("keys", "autoSwitch", { on }).then(applyPrefs),
+          ),
+        ),
+        h(
+          ".token-modes",
+          null,
+          h(
+            ".token-seg",
+            { role: "radiogroup", "aria-label": tr("Permission mode") },
+            ...[
+              ["all", tr("Ask")],
+              ["matters", tr("Auto")],
+              ["never", tr("Turbo")],
+            ].map(([value, label]) =>
+              h(
+                "button" + (token.reviewMode === value ? ".on" : ""),
+                {
+                  role: "radio",
+                  "aria-checked": String(token.reviewMode === value),
+                  onclick: () =>
+                    sky
+                      .invoke("keys", "reviewMode", { mode: value })
+                      .then(applyPrefs)
+                      .catch(fail),
+                },
+                label,
+              ),
+            ),
+          ),
+          h(
+            ".token-voice",
+            null,
+            toggles(tr("Gemini voice"), "", token.geminiVoice, (on) =>
+              sky.invoke("keys", "geminiVoice", { on }).then(applyPrefs),
+            ),
           ),
         ),
       ),
@@ -1028,6 +1068,32 @@ function record(seconds) {
   announce(said);
   recordTimer = setInterval(tick, 500);
 }
+let speechContext,
+  speechAt = 0;
+async function playSpeech({ pcm, rate = 24000 } = {}) {
+  if (!pcm) return;
+  try {
+    speechContext ??= new AudioContext();
+    await speechContext.resume();
+    const raw = atob(pcm);
+    const samples = new Int16Array(raw.length / 2);
+    for (let i = 0; i < samples.length; i++)
+      samples[i] = raw.charCodeAt(i * 2) | (raw.charCodeAt(i * 2 + 1) << 8);
+    const buffer = speechContext.createBuffer(1, samples.length, rate);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768;
+    const source = speechContext.createBufferSource();
+    source.buffer = buffer;
+    source.connect(speechContext.destination);
+    speechAt = Math.max(speechContext.currentTime, speechAt);
+    // Keep the microphone from hearing Opensky itself.
+    stream?.getAudioTracks().forEach((track) => (track.enabled = false));
+    source.onended = () =>
+      stream?.getAudioTracks().forEach((track) => (track.enabled = true));
+    source.start(speechAt);
+    speechAt += buffer.duration;
+  } catch {}
+}
 sky.on("ui", async (name, data) => {
   switch (name) {
     case "prefs":
@@ -1110,6 +1176,9 @@ sky.on("ui", async (name, data) => {
         said = data;
         refresh();
       }
+      break;
+    case "speak":
+      playSpeech(data);
       break;
     case "record":
       record(data);

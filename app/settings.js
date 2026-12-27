@@ -387,6 +387,13 @@ const pages = {
           placeholder: tr("Token limit, optional"),
           "aria-label": tr("Token limit"),
         });
+        const tpmLimit = h("input.find", {
+          type: "number",
+          min: "1",
+          value: key.tpmLimit ?? "",
+          placeholder: tr("TPM limit, optional"),
+          "aria-label": tr("TPM limit"),
+        });
         return h(
           "div",
           null,
@@ -399,6 +406,7 @@ const pages = {
           ),
           key.source === "saved" && name,
           key.source === "saved" && limit,
+          key.source === "saved" && tpmLimit,
           key.source === "saved" &&
             h(
               ".two",
@@ -408,6 +416,7 @@ const pages = {
                   keyId: key.id,
                   name: name.value,
                   limit: limit.value ? Number(limit.value) : null,
+                  tpmLimit: tpmLimit.value ? Number(tpmLimit.value) : null,
                 }),
               ),
               btn("sec", tr("Remove"), () => run("remove", { keyId: key.id })),
@@ -597,19 +606,23 @@ const pages = {
         [
           {
             value: "matters",
-            title: tr("Only when it matters"),
-            detail: tr("Moving, sending, buying, deleting or recording."),
+            title: tr("Auto"),
+            detail: tr(
+              "Normal work runs. Asks only before sending, deleting, paying or installing.",
+            ),
             badge: tr("Suggested"),
           },
           {
             value: "all",
-            title: tr("Every click and keystroke"),
+            title: tr("Ask"),
             detail: tr("Slower. You approve each step."),
           },
           {
             value: "never",
-            title: tr("Never"),
-            detail: tr("Opensky acts without checking with you."),
+            title: tr("Turbo"),
+            detail: tr(
+              "Almost no asking. Still asks before paying, deleting, passwords or installing.",
+            ),
           },
         ],
         prefs.reviewMode,

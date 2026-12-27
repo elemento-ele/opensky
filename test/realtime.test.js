@@ -447,7 +447,10 @@ test("Realtime hears why a plan can't run and plans again, but not twice in a ro
     const outputs = await send(1, click(x), wrong);
     assert.equal(outputs.length, 2);
     for (const output of outputs)
-      assert.match(output, /^Nothing ran\. Unsupported app\. Use open only/);
+      assert.match(
+        output,
+        /^Nothing ran\. Unsupported app\. Use open for any installed app/,
+      );
     assert.equal(ws.sent.at(-1).type, "response.create");
     assert.deepEqual(await send(1, click(x)), ["Executed"]);
   }

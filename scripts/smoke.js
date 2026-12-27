@@ -529,14 +529,14 @@ app
     await open("ask");
     assert.equal((await prefs()).reviewMode, "matters");
     assert.equal((await prefs()).shareControls, false);
-    await run(row("Every click") + ".click()");
+    await run(row("Ask") + ".click()");
     await check('prefs.reviewMode === "all"');
     assert.equal(saved().reviewMode, "all");
-    await run(row("Never") + ".click()");
+    await run(row("Turbo") + ".click()");
     await check(
       'prefs.reviewMode === "never" && !!$("settings").querySelector(".tip.warn")',
     );
-    await run(row("Only when") + ".click()");
+    await run(row("Auto") + ".click()");
     await check('prefs.reviewMode === "matters"');
     // Any click outside closes Settings. So do the two close buttons.
     for (const leave of [

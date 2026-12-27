@@ -172,7 +172,15 @@ function savedKeys(config, slot) {
   const list = config.apiKeys?.[slot];
   if (Array.isArray(list) && list.length) return list;
   if (config[slot])
-    return [{ id: "key-1", name: "Key 1", secret: config[slot], limit: null }];
+    return [
+      {
+        id: "key-1",
+        name: "Key 1",
+        secret: config[slot],
+        limit: null,
+        tpmLimit: null,
+      },
+    ];
   return [];
 }
 function activeKeyId(config, slot) {
@@ -190,6 +198,10 @@ function keyMetadata(config, id, env = process.env) {
     id: key.id,
     name: key.name || key.id,
     limit: typeof key.limit === "number" && key.limit > 0 ? key.limit : null,
+    tpmLimit:
+      typeof key.tpmLimit === "number" && key.tpmLimit > 0
+        ? key.tpmLimit
+        : null,
     active: !variable && key.id === active,
     source: "saved",
   }));
@@ -304,6 +316,7 @@ function addApiKey(
       name: cleanName(name, "Key " + number),
       secret: encryptKey(id, config, storage, value),
       limit: cleanLimit(limit),
+      tpmLimit: null,
     };
     list.push(entry);
   } else {
@@ -328,6 +341,7 @@ function updateApiKey(config, id, keyId, patch = {}) {
   if (!entry) throw Error("That key is no longer saved.");
   if (patch.name !== undefined) entry.name = cleanName(patch.name, entry.name);
   if (patch.limit !== undefined) entry.limit = cleanLimit(patch.limit);
+  if (patch.tpmLimit !== undefined) entry.tpmLimit = cleanLimit(patch.tpmLimit);
   return { ...config, apiKeys: { ...config.apiKeys, [slot]: list } };
 }
 function removeApiKey(config, id, keyId) {

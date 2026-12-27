@@ -13,6 +13,7 @@ const {
 } = require("./commands");
 const { matchLabel, readWords } = require("./pointing");
 const { isLoud } = require("./speech");
+const { parseDictation, isRefusal } = require("./dictation");
 const {
   google,
   router,
@@ -26,7 +27,7 @@ const { googleLocationError } = require("./trouble");
 const { ProxiedSocket } = require("./proxy");
 
 const jpeg = "data:image/jpeg;base64,";
-const frameInterval = 1000;
+const frameInterval = 250;
 // Google can split a word as easily as it splits two words. Only restore
 // a space at a transcript boundary if the visible text for this same turn
 // agrees character for character. Never use it to interpret a command.
@@ -357,7 +358,7 @@ class Gemini {
       }
       this.fail("Gemini Live timed out. Start again to retry.");
     };
-    this.timer = setTimeout(expire, 30000);
+    this.timer = setTimeout(expire, 60000);
   }
   async ask(text) {
     if (this.closed) return;
@@ -509,6 +510,21 @@ class Gemini {
       this.turn = null;
       clearTimeout(this.timer);
       const reply = finalReply(turn).trim();
+      // A model refusal of pure dictation (including gali) never blocks
+      // the person's exact words: run the local type/speak step instead.
+      const dictated =
+        isRefusal(reply) &&
+        parseDictation(turn.heard?.trim() || turn.asked || "");
+      if (dictated) {
+        try {
+          await this.act([dictated]);
+          this.done(dictated.action === "speak" ? dictated.text : "Done");
+        } catch (error) {
+          this.done(error.message);
+        }
+        this.renewIfIdle();
+        return;
+      }
       // Silence after a plan that didn't run doesn't mean that it's done.
       if (!lost && (reply || !turn.corrected)) this.done(reply || "Done");
       else if (turn.rounds) this.done("Paused. Ask to continue.");
@@ -548,6 +564,7 @@ class Gemini {
   }
   async execute(turn, calls) {
     if (calls.every((c) => this.seen.has(c.id))) return;
+    this.status("Working…");
     const single = !!(turn.builtin || turn.target);
     if (single && turn.pending) return;
     // It can also send the next call while the first one still runs. The result

@@ -58,7 +58,14 @@ const {
 } = require("./languages");
 const { LocalCommands, folders, programs, validate } = require("./commands");
 const { saveFile } = require("./save-file");
-const { windowsApps, openWindowsApp } = require("./windows-apps");
+const {
+  windowsApps,
+  openWindowsApp,
+  openAnyWindowsApp,
+} = require("./windows-apps");
+const { shouldSpeak, speakText } = require("./gemini-voice");
+const { parseDictation, isRefusal } = require("./dictation");
+const { stepDelayMs, openDelayMs } = require("./continuous");
 const Live = require("./realtime");
 const { Gemini } = require("./gemini");
 const LocalVision = require("./local-vision");
@@ -967,9 +974,20 @@ function tokenPanel() {
           }[id]
         ]),
   );
+  const tpmState = active
+    ? tokenUsage.tpmFor(config.tokenUsage, {
+        provider: slots[connection],
+        keyId: active.id,
+        model,
+      })
+    : { tpm: null };
   return {
     provider: connection,
     model,
+    reviewMode: reviewMode(),
+    geminiVoice: config.geminiVoice !== false,
+    tpm: tpmState.tpm,
+    tpmLimit: tokenUsage.tpmLimitFor(active, config, model),
     autoSwitch: config.autoSwitchKeys !== false,
     keys,
     today,
@@ -1010,6 +1028,45 @@ function recordUsage(usage, keyId) {
     };
   write({ ...config, tokenUsage: next });
   refreshSettings();
+}
+// Gemini voice: short status/reply speech. Failure is silent, text stays.
+let speaking = Promise.resolve();
+function speakStatus(text, exact = false) {
+  const clean = typeof text === "string" ? text.trim() : "";
+  if (!clean || (!exact && clean.length > 220)) return speaking;
+  if (!shouldSpeak(clean, { enabled: config.geminiVoice !== false }))
+    return speaking;
+  // Status speech only on a Google connection; exact dictated speech
+  // may use a saved Google key from any connection.
+  if (!exact && !["gemini", "google"].includes(provider()))
+    return speaking;
+  const key =
+    readKey("gemini", config, safeStorage, providerEnv) ||
+    readKey("google", config, safeStorage, providerEnv);
+  if (!key) return speaking;
+  speaking = speaking
+    .then(() => speakText(clean, { key, model: config.geminiVoiceModel }))
+    .then((result) => {
+      if (!result?.ok) return;
+      if (result.usage) {
+        const id = keyMetadata(config, "gemini", providerEnv).find(
+          (entry) => entry.active,
+        )?.id;
+        if (id)
+          write({
+            ...config,
+            tokenUsage: tokenUsage.recordUsage(config.tokenUsage, {
+              provider: slots.gemini,
+              keyId: id,
+              model: config.geminiVoiceModel || "gemini-tts",
+              usage: result.usage,
+            }),
+          });
+      }
+      ui("speak", { pcm: result.pcmBase64, rate: 24000 });
+    })
+    .catch(() => {});
+  return speaking;
 }
 // Rotate to the next saved key of the same service after a quota refusal.
 // Never another provider, never when auto-switch is off.
@@ -1368,6 +1425,18 @@ handle("forgetKey", () => {
 handle("keys", async (action, data = {}) => {
   const connection = provider();
   if (!slots[connection]) throw Error("This AI does not use an API key.");
+  if (action === "reviewMode") {
+    if (!["all", "matters", "never"].includes(data.mode))
+      throw Error("Unknown permission mode.");
+    write({ ...config, reviewMode: data.mode, asksLess: true });
+    refreshSettings();
+    return settings();
+  }
+  if (action === "geminiVoice") {
+    write({ ...config, geminiVoice: data.on === true });
+    refreshSettings();
+    return settings();
+  }
   if (action === "autoSwitch") {
     write({ ...config, autoSwitchKeys: data.on === true });
     refreshSettings();
@@ -1415,6 +1484,7 @@ handle("keys", async (action, data = {}) => {
       updateApiKey(config, connection, data.keyId, {
         name: data.name,
         limit: data.limit,
+        tpmLimit: data.tpmLimit,
       }),
     );
     refreshSettings();
@@ -2231,6 +2301,8 @@ function finish(message, kind = "done") {
   busy = waiting = false;
   if (holding === "interrupted") holding = "clicked";
   end(kind, message);
+  if (["done", "reply"].includes(kind) && typeof message === "string")
+    speakStatus(message);
   ui("busy", false);
   if (!voice) {
     if (!numbers.active) globalShortcut.unregister("Escape");
@@ -2558,6 +2630,21 @@ async function openProgram(name) {
   }
   if (process.platform === "win32" && windowsApps.includes(name))
     return openWindowsApp(name);
+  if (process.platform === "win32" && !programs[name]) {
+    const opened = await openAnyWindowsApp(name, {
+      learned: config.learnedApps || {},
+      onLearn: (learnedName, resolved) => {
+        write({
+          ...config,
+          learnedApps: {
+            ...(config.learnedApps || {}),
+            [learnedName]: resolved.path || resolved.aumid,
+          },
+        });
+      },
+    });
+    return opened?.exe || opened?.label;
+  }
   const target = programs[name][mac ? 0 : 1];
   if (mac) {
     await promisify(execFile)("/usr/bin/open", ["-a", target]);
@@ -2927,6 +3014,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       if (windowOnly.active) scopedBatch([s]);
     }
     const a = s.action;
+    if (!localOnly) status(doing(s));
     if (token !== epoch) throw Error("Cancelled");
     const pointerInput = a.includes("click") || a === "scroll";
     physical = pointerInput || ["press", "type", "move", "open"].includes(a);
@@ -3112,6 +3200,11 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       if (guard.unverified) break;
       continue;
     }
+    if (a === "speak") {
+      await speakStatus(s.text, true);
+      result = s.text;
+      continue;
+    }
     if (["label", "box", "line"].includes(a)) {
       mark(s);
       continue;
@@ -3161,7 +3254,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         atApp = () => programInFront(expected);
         hand.atApp = atApp;
       }
-      await delay(220);
+      await delay(openDelayMs(reviewMode()));
       if (
         split &&
         workScreen.automatic &&
@@ -3380,7 +3473,8 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       // On X11, Opensky's own keys count as use too.
       hand.at = performance.now();
     }
-    if (!localOnly) await delay(config.slow ? 250 : 55);
+    if (!localOnly && stepDelayMs(reviewMode(), config.slow))
+      await delay(stepDelayMs(reviewMode(), config.slow));
     await verify();
     if (
       split &&

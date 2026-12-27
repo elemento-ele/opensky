@@ -466,3 +466,42 @@
 .head [role="heading"]:focus {
   outline: none;
 }
+.token-modes {
+  align-items: stretch;
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+}
+.token-seg {
+  background: var(--approved-auto);
+  border-radius: var(--approved-radius-key);
+  display: flex;
+  padding: 3px;
+}
+.token-seg button {
+  background: none;
+  border: 0;
+  border-radius: var(--approved-radius-key);
+  color: var(--approved-muted);
+  cursor: pointer;
+  font-size: var(--size-caption);
+  padding: 7px 16px;
+}
+.token-seg button.on {
+  background: var(--color-sky);
+  color: var(--color-text);
+}
+.token-voice {
+  flex: 1;
+}
+.token-voice button.ln {
+  background: var(--approved-auto);
+  border-radius: var(--approved-radius-key);
+  height: 100%;
+  margin: 0;
+  padding: 8px 13px;
+  width: 100%;
+}
+.token-voice button.ln::before {
+  display: none;
+}

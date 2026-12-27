@@ -343,10 +343,10 @@ test("live video suppresses duplicate frames and keeps streaming while a tool ru
   );
   assert.deepEqual(answers, []);
   view = red;
-  // Force a sample while the tool is pending, respecting the one-second limit.
+  // Force a sample while the tool is pending, respecting the frame limit.
   const before = bot.screen.lastSent;
   await bot.screen.update();
-  assert(performance.now() - before >= 900);
+  assert(performance.now() - before >= 200);
   assert.equal(videos().length, 2);
   assert.equal(videos()[1].realtimeInput.video.data, "cmVk");
   release("Applied");
@@ -418,7 +418,7 @@ test("a plan that can't run is answered, stops its whole group and leaves Gemini
       [{ action: "click", effect: "unknown" }, /Give every step an effect/],
       [
         { action: "open", text: "Blender", effect: "none" },
-        /Unsupported app\. Use open only for listed/,
+        /Unsupported app\. Use open for any installed app/,
       ],
       [
         { action: "click", x: 1920, y: 5, effect: "none" },
@@ -486,7 +486,7 @@ test("Windows typing pauses spare the live deadline only during input", async (t
     await bot.ask("write");
     await bot.receive({ calls: [{ ...call, args: { steps } }] });
     assert.equal(typed, text.length);
-    t.mock.timers.tick(29999);
+    t.mock.timers.tick(59999);
     assert.deepEqual(errors, []);
     t.mock.timers.tick(1);
     assert.match(errors[0], /timed out/);
@@ -504,7 +504,7 @@ test("a stalled action gets only the typing pause already incurred", async (t) =
   });
   await start(bot);
   await bot.ask("write");
-  t.mock.timers.tick(29000);
+  t.mock.timers.tick(59000);
   const steps = [{ action: "type", effect: "none", text: "x".repeat(5000) }];
   const pending = bot.receive({ calls: [{ ...call, args: { steps } }] });
   t.mock.timers.tick(1000);
@@ -632,7 +632,7 @@ for (const reason of ["ECONNRESET", "503"]) {
       text: "What color?",
     });
 
-    t.mock.timers.tick(28599);
+    t.mock.timers.tick(58599);
     assert.deepEqual(errors, []);
     t.mock.timers.tick(1);
     assert.deepEqual(errors, ["Gemini Live timed out. Start again to retry."]);

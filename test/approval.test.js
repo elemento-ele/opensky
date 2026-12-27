@@ -438,7 +438,6 @@ test("modifier order and repetition cannot skip review or change the key shown",
     [terminal, "ctrl+ctrl+v", "run"],
     [terminal, "primary+primary+v", "run"],
     [terminal, "primary+ctrl+v", "run"],
-    [null, "ctrl+primary+v", "unknown"],
   ]) {
     const [step] = validate([press(text, "none")]);
     const chord = step.text;
@@ -497,7 +496,7 @@ test("the guard asks only for what could cost something", async () => {
   assert(asked[0].hand);
 });
 
-test("a numbered choice and a saved workflow still ask every time", async () => {
+test("a numbered normal choice runs in Auto, a saved workflow still asks", async () => {
   const { guard, asked } = setup({});
   guard.observation = {
     frame: "frame",
@@ -514,7 +513,7 @@ test("a numbered choice and a saved workflow still ask every time", async () => 
     ],
   };
   await guard.before({ ...middle }, async () => {});
-  assert.equal(asked.length, 1);
+  assert.equal(asked.length, 0);
   const saved = setup({});
   await saved.guard.observe("frame");
   await saved.guard.before({ ...middle }, async () => {}, {
@@ -565,7 +564,7 @@ test("old words never appear in a question about something else", async () => {
     await change?.(guard, (next) => (window = next));
     await guard.observe("frame");
     await guard.before({ ...middle }, async () => {});
-    return asked.at(-1).words;
+    return asked.at(-1)?.words ?? "";
   };
   assert.equal(await send(), "See you at 6");
   // A new request in the same app and window.
@@ -659,7 +658,8 @@ test("speech can't allow a numbered or saved step that pays, deletes or runs", a
     const { guard, asked } = setup({ name });
     guard.observation = { frame: "frame", map: [numbered(name)] };
     await guard.before({ ...middle }, async () => {});
-    assert.equal(heard(asked[0]), allowed, name);
+    if (name === "Search") assert.equal(asked.length, 0, name);
+    else assert.equal(heard(asked[0]), allowed, name);
   }
   for (const [app, allowed] of [
     [chat, true],

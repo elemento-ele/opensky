@@ -16,6 +16,7 @@ const {
 } = require("../commands");
 const { unsupported } = require("../window-only");
 const { cost, needsHand } = require("./cost");
+const { asksPermission } = require("../permission-mode");
 
 const uncertain =
   "No visible change. Inspect the next image. Do not repeat this input or assume it worked.";
@@ -39,6 +40,73 @@ function centerButton(step, item) {
     Math.abs(step.x - item.x) <= 1 &&
     Math.abs(step.y - item.y) <= 1
   );
+}
+// A click can carry the label it means to hit, as a saved workflow does.
+// Check that label against the controls on the picture before anything is
+// sent. Coordinates on a matching control are fine. One match elsewhere
+// corrects the click to its center. No match, or several, means no blind
+// click: the caller asks the model again with a new picture. Only a short,
+// one-line text counts as a label. Anything else is not checked, and
+// neither is a click with no controls to check against.
+const normalizeLabel = (text) =>
+  typeof text === "string"
+    ? text
+        .toLowerCase()
+        .trim()
+        .replace(/\s+/g, " ")
+        .replace(/^["'“”‘’]+|["'“”‘’.,!?;:]+$/g, "")
+    : "";
+function verifyClick(step, items) {
+  const label =
+    step?.action?.includes("click") &&
+    typeof step.text === "string" &&
+    step.text.length <= 60 &&
+    !/[\r\n]/.test(step.text)
+      ? normalizeLabel(step.text)
+      : "";
+  if (!label || !Array.isArray(items) || !items.length)
+    return { ok: true, step, unverified: true };
+  // “Save button” can mean the control named “Save”.
+  const bare = label.replace(/ (?:button|link|tab|menu item)$/, "");
+  const named = items
+    .map((item) => ({ item, name: normalizeLabel(item?.name) }))
+    .filter(({ name }) => name);
+  const exact = named.filter(({ name }) => name === label || name === bare);
+  const matches = (
+    exact.length
+      ? exact
+      : named.filter(
+          ({ name }) =>
+            name.includes(label) ||
+            name.includes(bare) ||
+            (name.length >= 3 && label.includes(name)),
+        )
+  ).map(({ item }) => item);
+  if (!matches.length) return { ok: false, step, reason: "label-not-found" };
+  const atCoords = matches.find(
+    (item) =>
+      [item.left, item.top, item.w, item.h, step.x, step.y].every(
+        Number.isFinite,
+      ) &&
+      step.x >= item.left &&
+      step.x < item.left + item.w &&
+      step.y >= item.top &&
+      step.y < item.top + item.h,
+  );
+  if (atCoords) return { ok: true, step, item: atCoords };
+  if (matches.length > 1) return { ok: false, step, reason: "label-ambiguous" };
+  const [item] = matches;
+  const place = [item.left, item.top, item.w, item.h].every(Number.isFinite)
+    ? center(item)
+    : { x: item.x, y: item.y };
+  if (![place.x, place.y].every(Number.isFinite))
+    return { ok: false, step, reason: "label-unplaced" };
+  return {
+    ok: true,
+    step: { ...step, x: place.x, y: place.y },
+    item,
+    corrected: true,
+  };
 }
 // Only a plain click has a predictable effect on these controls. A selected
 // radio button or tab stays selected. A toggle or submenu changes direction.
@@ -243,14 +311,14 @@ class Guard {
     this.reset();
   }
   asks(step, item, kind) {
-    // A numbered selection is chosen locally from a badge, so it always gets
-    // the preview and one-time approval promised in SECURITY.md.
-    if (item?.number != null) return true;
-    const mode = this.reviewMode();
-    if (mode === "never") return false;
-    // Ask when a mistake would pay, send, delete, move or record something.
-    if (mode === "matters") return !!kind;
-    return true;
+    // Ask / Auto / Turbo live in permission-mode.js. A numbered selection
+    // follows the same rules as any other step there.
+    return asksPermission(this.reviewMode(), {
+      step,
+      item,
+      kind,
+      numbered: item?.number != null,
+    });
   }
   reset(keepAccess = false, options) {
     this.controller?.abort();
@@ -740,6 +808,22 @@ class Guard {
       (capture !== this.capture || goal.step !== step || goal.item !== item)
     )
       stale();
+    // A click that names its label must land on that label. Correct it to
+    // the one matching control, or send nothing and let the model look
+    // again. A referenced control is already exact, so it skips this.
+    // This runs before the repeat and approval checks below, so both see
+    // the corrected target.
+    if (click && step.x != null && observation && !goal) {
+      const items = await (observation.map ??= this.map());
+      signal.throwIfAborted();
+      const verified = verifyClick(step, items);
+      if (!verified.ok) redrawn(step);
+      if (verified.corrected) {
+        step.x = verified.step.x;
+        step.y = verified.step.y;
+        item = hit(items, step.x, step.y) ?? verified.item ?? item;
+      }
+    }
     if (
       click &&
       this.scope?.active &&
@@ -1775,4 +1859,11 @@ class Guard {
       : changed;
   }
 }
-module.exports = { Guard, needsReview, mutates, needsFocus, upToNextLook };
+module.exports = {
+  Guard,
+  needsReview,
+  mutates,
+  needsFocus,
+  upToNextLook,
+  verifyClick,
+};
