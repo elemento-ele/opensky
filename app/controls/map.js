@@ -188,7 +188,7 @@ function pointTarget(text, language = "auto", limit = 96) {
     return;
   return { label: button + match[2], button };
 }
-function findLabel(items, { label, button }) {
+function findLabel(items, { label, button, exact }) {
   const query = label.toLowerCase().trim();
   const shortName = button?.toLowerCase();
   const matches = items.filter(({ name, role }) => {
@@ -199,7 +199,7 @@ function findLabel(items, { label, button }) {
       );
     return fullName === query || fullName + " " + role === query;
   });
-  if (matches.length) return only(matches);
+  if (matches.length || exact) return only(matches);
   // Literal named text inside a longer control name, any language:
   // "gadha" must find "gadha chor" (whole word, not a fragment).
   const word = new RegExp(

@@ -56,6 +56,20 @@ function compile(lines, allowStates) {
       ? { action: target[1].toLowerCase(), text: target[2].trim() }
       : local(command, "auto");
     if (!step) throw Error("Unknown workflow step.");
+    // A saved step means exactly what was written. Live commands clamp
+    // an out-of-range scroll/record amount, a definition must not
+    // silently become a different amount when it is saved.
+    const amount =
+      /^scroll (?:up|down) (\d+)$/i.exec(command) ||
+      /^record (\d+)(?: seconds?)?$/i.exec(command);
+    if (amount && step.action === "scroll" && +amount[1] > 3000)
+      throw Error("Invalid scroll amount. Give 0 to 3000.");
+    if (
+      amount &&
+      step.action === "record" &&
+      (+amount[1] < 1 || +amount[1] > 15)
+    )
+      throw Error("Invalid record length. Give 1 to 15 seconds.");
     if (allowStates && target && step.action !== "click") {
       // Parse only the saved template. A runtime label never becomes syntax.
       const word = step.text.split(/\s/, 1)[0].toLowerCase();
@@ -161,7 +175,7 @@ async function replay(steps, { guard, run }) {
   function requireConditions(items, required) {
     const states = [];
     for (const { step, original } of required) {
-      const item = findLabel(items, { label: step.text });
+      const item = findLabel(items, { label: step.text, exact: true });
       if (
         !item ||
         item.target.window !== original.target.window ||
@@ -201,7 +215,7 @@ async function replay(steps, { guard, run }) {
         }
         sameWindow(items);
         requireConditions(items, pending);
-        const item = findLabel(items, { label: step.text });
+        const item = findLabel(items, { label: step.text, exact: true });
         if (item && (!step.condition || satisfied(item, step.condition))) {
           await confirm(item, check);
           expectedWindow ??= item.target.window;
@@ -232,7 +246,7 @@ async function replay(steps, { guard, run }) {
       requireConditions(items, required);
       let item;
       if (named) {
-        item = findLabel(items, { label: step.text });
+        item = findLabel(items, { label: step.text, exact: true });
         if (!item || hit(items, item.x, item.y) !== item)
           throw Error("Expected one matching control in the active window.");
         await confirm(item, check);
