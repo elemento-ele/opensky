@@ -119,6 +119,21 @@ test("common tasks plan locally, zero model rounds for steps", () => {
   assert.equal(planTask("google the news").name, "web-search");
   assert.equal(planTask("search in youtube for cats"), null);
   assert.equal(planTask("search discord bots").name, "web-search");
+  // "for" is filler, not part of the query, in Discord or on Google.
+  for (const phrase of [
+    "search for cats in discord",
+    "search for cats inside discord",
+  ]) {
+    const plan = planTask(phrase);
+    assert.equal(plan.name, "discord-search", phrase);
+    assert.equal(plan.steps.at(-1).text, "cats", phrase);
+  }
+  for (const phrase of ["search for cats", "search for cats on google"])
+    assert.equal(
+      planTask(phrase).steps.at(-2).text,
+      "google.com/search?q=cats",
+      phrase,
+    );
   assert.equal(planTask("write a poem about rain"), null);
   const { local } = require("../app/commands");
   assert.equal(local("join general vc", "en", "win32").action, "plan");

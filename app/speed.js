@@ -155,11 +155,11 @@ function planTask(text = "") {
     ],
   });
   m =
-    /^(?:search|google) (.+?) (?:in|on|inside) discord$/.exec(t) ||
+    /^(?:search|google) (?:for )?(.+?) (?:in|on|inside) discord$/.exec(t) ||
     /^search (?:in|on|inside) discord (?:for )?(.+)$/.exec(t) ||
     /^search discord for (.+)$/.exec(t);
   if (m) return discordPlan(m[1]);
-  m = /^(?:search|google) (.+?)(?: on google)?$/.exec(t);
+  m = /^(?:search|google) (?:for )?(.+?)(?: on google)?$/.exec(t);
   // "search the weather" is a plain web search; only a place phrase
   // ("search in youtube ...") stays with the model, never Google.
   if (m && m[1] !== "discord" && !/^(?:in|inside)\b/.test(m[1]))
