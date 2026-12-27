@@ -80,6 +80,8 @@ test("read collector dedupes overlap and detects end", () => {
   read.add("c\nd");
   assert.equal(read.done, false);
   read.add("d");
+  assert.equal(read.done, false); // empty screens alone are not edge proof
+  read.confirmEdge("content unchanged after scroll");
   assert.equal(read.done, true);
   assert.equal(read.text, "a\nb\nc\nd");
 });

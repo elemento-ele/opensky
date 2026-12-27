@@ -74,6 +74,7 @@ const {
   shouldRetryRefusal,
   capabilityRetry,
 } = require("./autonomous");
+const { edgeState, edgeRoutes, scrollStatus } = require("./scroll-edge");
 const { buildInfo } = require("./build-info");
 const { parseDictation, isRefusal } = require("./dictation");
 const { stepDelayMs, openDelayMs } = require("./continuous");
@@ -2922,7 +2923,8 @@ function alreadyThere(name) {
   );
 }
 // What the bar says while something happens. Never the words being typed.
-function doing({ action, text }) {
+function doing({ action, text, pane }) {
+  if (action === "scroll") return scrollStatus(pane, "scrolling");
   if (action === "open")
     return tr("Opening {name}", {
       name: text.replace(/^\w/, (c) => c.toUpperCase()),
@@ -3573,6 +3575,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         tapPointer();
         return clicking(place);
       };
+      if (a === "scroll" && p) await delay(120); // hover settle over the list
       if (p && pointerInput) {
         await pointer.borrow(
           at,
@@ -3654,6 +3657,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       }
       if (a === "scroll") {
         await check();
+        if (p) await delay(120); // hover settle over the list
         progress.sent = true;
         await driver.scroll(s.dy);
       }
@@ -4662,6 +4666,55 @@ ipcMain.on("next", (event, act, updateRequest) => {
     number,
   );
 });
+
+// Scroll to top/bottom with proof: hover over the pane, wheel, then
+// compare the screen; unchanged after another route = edge reached.
+// Not edge yet means keep going with the next route, never claim done.
+async function scrollToEdge(step, token) {
+  const pane = step.pane || "messages";
+  const direction = step.edge === "top" ? "up" : "down";
+  status(scrollStatus(pane, "scrolling"));
+  const hash = async () => {
+    try {
+      const frame = await media("frame");
+      const text = String(frame || "");
+      let h = text.length;
+      for (let i = 0; i < text.length; i += 997)
+        h = (h * 31 + text.charCodeAt(i)) >>> 0;
+      return h;
+    } catch {
+      return null;
+    }
+  };
+  let before = await hash();
+  let unchanged = 0;
+  for (const { steps } of edgeRoutes({
+    point: { x: step.x, y: step.y },
+    pane,
+    edge: step.edge,
+  })) {
+    if (token !== epoch) return null;
+    await act(steps, true);
+    await delay(250);
+    const after = await hash();
+    unchanged = before != null && after === before ? unchanged + 1 : 0;
+    const state = edgeState({
+      direction,
+      beforeHash: before,
+      afterHash: after,
+      unchangedAttempts: unchanged,
+    });
+    before = after;
+    if (state.edge) {
+      lastAction = `scroll ${pane} reached ${step.edge} (${state.reason})`;
+      status(scrollStatus(pane, step.edge));
+      return scrollStatus(pane, step.edge);
+    }
+    status(scrollStatus(pane, "scrolling"));
+  }
+  lastAction = `scroll ${pane} edge not confirmed`;
+  return scrollStatus(pane, "unconfirmed");
+}
 async function run(input, command) {
   if (desktopCommand(input))
     return end("note", tr("Type computer commands in the bar."));
@@ -4745,7 +4798,9 @@ async function run(input, command) {
       const result =
         step.action === "numbers"
           ? await navigate(step.command)
-          : await act([step], true);
+          : step.action === "scroll" && step.edge
+            ? await scrollToEdge(step, token)
+            : await act([step], true);
       if (token === epoch) {
         shortcuts.completed(step);
         const done = tr("Done");

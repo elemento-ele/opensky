@@ -177,6 +177,9 @@ function parseScrollCommand(input) {
     dy,
     pane: named || "messages",
     app,
+    // top/bottom must prove the edge, not just send one big wheel.
+    edge:
+      direction === "top" || direction === "bottom" ? direction : undefined,
   };
 }
 
@@ -283,11 +286,12 @@ function expandGoal(input) {
           ? "members"
           : "messages",
       plan: [
-        "hover the correct pane (Discord: message list centre)",
+        "move the pointer over the correct pane first (Discord: message list centre) and let it settle before any wheel scroll",
         "collect all visible text (accessibility/OCR first, screenshot when needed)",
         "scroll one screen at a time with wheel; if no movement, page key, arrows, scrollbar drag, accessibility scroll",
         "dedupe overlapping text, wait for infinite-scroll loading",
-        "continue until end (two screens with no new text) or user stop",
+        "continue until the edge is confirmed (scrollbar at end, or content unchanged and no new items after another scroll route) or user stop; never say done before edge proof",
+        "show status while scrolling and the items-read count, then Reached top/bottom",
         "summarise with important points, names, links and decisions",
       ],
     };
@@ -296,9 +300,9 @@ function expandGoal(input) {
       kind: "scroll",
       app,
       plan: [
-        "hover the named pane first, then wheel scroll",
+        "move the pointer over the named list/pane first, wait hover settle, then wheel scroll with the pointer visibly over the list",
         "if screen does not move: page key, arrow keys, scrollbar drag, accessibility scroll, zoom out",
-        "scroll until target text is visible, or top/bottom reached",
+        "scroll until target text is visible, or top/bottom edge is confirmed (scrollbar position, content unchanged, first/last item stable); if not edge, keep scrolling: page key, Home/End, scrollbar drag",
         "never say not able to scroll; report only a real blocker after all routes",
       ],
     };
@@ -412,6 +416,8 @@ class ReadCollector {
     this.seen = new Set();
     this.emptyScreens = 0;
     this.screens = 0;
+    this.edgeConfirmed = false;
+    this.edgeReason = "";
   }
   add(chunk) {
     this.screens++;
@@ -428,8 +434,17 @@ class ReadCollector {
     this.emptyScreens = added ? 0 : this.emptyScreens + 1;
     return added;
   }
+  confirmEdge(reason = "edge confirmed") {
+    this.edgeConfirmed = true;
+    this.edgeReason = reason;
+  }
+  get count() {
+    return this.lines.length;
+  }
+  // Ends only at a confirmed edge: empty screens alone can mean a
+  // stalled scroll, not the end of the list.
   get done() {
-    return this.emptyScreens >= 2;
+    return this.edgeConfirmed && this.emptyScreens >= 1;
   }
   get text() {
     return this.lines.join("\n");
