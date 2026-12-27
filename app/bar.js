@@ -1177,6 +1177,7 @@ let speechContext,
 // Bumped on every stop, so a chunk still being prepared when the stop
 // arrives does not start playing after it.
 let speechGeneration = 0;
+let speechVoice = null; // "live" | "tts": one voice path only
 const speechSources = new Set();
 function stopSpeech() {
   speechGeneration++;
@@ -1189,8 +1190,12 @@ function stopSpeech() {
   speechAt = 0;
   stream?.getAudioTracks().forEach((track) => (track.enabled = true));
 }
-async function playSpeech({ pcm, rate = 24000 } = {}) {
+async function playSpeech({ pcm, rate = 24000, voice = "tts" } = {}) {
   if (!pcm) return;
+  // Voice path switch (Live <-> TTS) stops the other voice first, so
+  // two voices never overlap even if both send chunks.
+  if (speechVoice && speechVoice !== voice) stopSpeech();
+  speechVoice = voice;
   const generation = speechGeneration;
   try {
     speechContext ??= new AudioContext();

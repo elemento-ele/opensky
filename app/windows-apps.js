@@ -145,8 +145,16 @@ const NEGATIVE_TTL_MS = 15000;
 const defaultSource = {};
 const sourceCaches = new WeakMap();
 function cacheFor(owners) {
+  // WeakMap keys must be objects. A caller passing a primitive owner
+  // (a string execFile/readRegistry/storeApps) used to crash the
+  // whole request with "Invalid value used as weak map key".
+  const list = Array.isArray(owners) ? owners : [owners];
   let node = sourceCaches;
-  for (const owner of owners) {
+  for (const raw of list) {
+    const owner =
+      raw && (typeof raw === "object" || typeof raw === "function")
+        ? raw
+        : defaultSource;
     let next = node.get(owner);
     if (!next) node.set(owner, (next = new WeakMap()));
     node = next;
@@ -940,4 +948,5 @@ module.exports = {
   openAnyWindowsApp,
   normalizeAppName,
   scoreAppMatch,
+  _cacheFor: cacheFor,
 };

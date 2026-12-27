@@ -17,6 +17,12 @@ const UNCONFIRMED =
   /couldn[’']?t confirm|could not confirm|did not confirm|no second click|repeated|no visible effect/i;
 const NEVER =
   /you took control|you took over|cancelled|another action is pending|password|credential/i;
+// Hard stops a retry cannot fix: the person must act (sign in, add a
+// key, quota). Everything else in Auto/Turbo recovers or ends as a
+// non-blocking note — including unknown errors like "Invalid value
+// used as weak map key", which used to fall through to a Paused card.
+const HARD =
+  /sign in|api key|quota|\b402\b|\b429\b|administrator|permission denied/i;
 // Time-based budget: keep trying different routes for at least this
 // long before giving up. Attempt cap is only a runaway guard.
 const RECOVERY_BUDGET_MS = 120_000;
@@ -82,10 +88,13 @@ function shouldAutoRecover(reviewMode, message, attempts = 0, elapsedMs = 0) {
     attempts < MAX_RECOVERIES &&
     (elapsedMs < RECOVERY_BUDGET_MS || attempts < MIN_RECOVERIES) &&
     !NEVER.test(text) &&
+    !HARD.test(text) &&
+    // Unknown errors recover too: a different route may work, and a
+    // blocking card for a bug the person cannot fix helps nobody.
     // Unconfirmed actions recover too, but only to inspect the result
     // and take a different route. The prompt forbids repeating the
     // step, and the guard still blocks the same attempt in-session.
-    (isRecoverablePause(message) || isUnconfirmedPause(message))
+    true
   );
 }
 // Blocking cards (Paused / Need one hint / OK) may only show in Ask
@@ -93,9 +102,11 @@ function shouldAutoRecover(reviewMode, message, attempts = 0, elapsedMs = 0) {
 // or ends as a non-blocking bar note — never a card.
 function pauseCardAllowed(reviewMode, message) {
   if (modeName(reviewMode) === "ask") return true;
-  // Unconfirmed actions do not recover, but Auto/Turbo still get no
-  // blocking Paused card for them: a non-blocking note instead.
-  return !isRecoverablePause(message) && !isUnconfirmedPause(message);
+  // Auto/Turbo: no blocking Paused/hint/OK card, ever, except a hard
+  // stop the person must fix. Recoverable, unconfirmed and unknown
+  // errors recover first, then end as a non-blocking bar note.
+  const text = String(message?.message || message || "");
+  return HARD.test(text) || NEVER.test(text);
 }
 const stuckQuestion =
   "The screen keeps changing and I could not finish after several tries. What should I click or read next?";

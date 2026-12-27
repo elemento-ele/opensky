@@ -60,6 +60,7 @@ const { LocalCommands, folders, programs, validate } = require("./commands");
 const { saveFile } = require("./save-file");
 const { windowsApps, openAnyWindowsApp } = require("./windows-apps");
 const { shouldSpeak, speakText, speakStream } = require("./gemini-voice");
+const { createVoiceGuard } = require("./voice-guard");
 const { contextSizeFor, tpmLimitInfo } = require("./model-catalog");
 const {
   shouldAutoRecover,
@@ -1191,12 +1192,11 @@ function recordUsage(usage, keyId) {
 }
 // Gemini voice: short status/reply speech. Failure is silent, text stays.
 let speaking = Promise.resolve();
-let liveSpokeAt = 0;
-// Bumped whenever speech is stopped, so queued or in-flight TTS from
-// before the stop never starts playing after it.
-let speakGeneration = 0;
+// One voice only: Live native audio wins, TTS echo is dropped, the
+// same reply speaks once, new reply/barge-in stales queued TTS.
+const voiceGuard = createVoiceGuard();
 function stopSpeaking() {
-  speakGeneration++;
+  voiceGuard.stop();
   ui("speak-stop");
 }
 function speakStatus(text, exact = false) {
@@ -1211,10 +1211,12 @@ function speakStatus(text, exact = false) {
     readKey("gemini", config, safeStorage, providerEnv) ||
     readKey("google", config, safeStorage, providerEnv);
   if (!key) return speaking;
-  // Live native audio already spoke this reply in real time; TTS again
-  // would be the slow echo Miko heard.
-  if (!exact && liveSpokeAt && Date.now() - liveSpokeAt < 15000)
-    return speaking;
+  // Live session open = Live speaks. No TTS status at all, and no
+  // duplicate reply. Exact dictated words still speak, single path.
+  if (!exact && live) return speaking;
+  const token = voiceGuard.ttsAllowed(clean, { exact });
+  if (!token) return speaking;
+  if (exact) ui("speak-stop"); // stop Live playback, one voice
   // Capture key, model and key id now, at enqueue: the queue may run
   // after a rotation or a settings change, and the usage belongs to the
   // key and model that actually spoke.
@@ -1222,16 +1224,19 @@ function speakStatus(text, exact = false) {
   const keyId = keyMetadata(config, "gemini", providerEnv).find(
     (entry) => entry.active,
   )?.id;
-  const generation = speakGeneration;
   speaking = speaking
     .then(() => {
-      if (generation !== speakGeneration) return null;
+      if (!voiceGuard.isCurrent(token)) return null;
       return speakStream(
         clean,
         { key, model, voice: config.geminiVoiceName || "Puck" },
         (chunk) => {
-          if (generation === speakGeneration)
-            ui("speak", { pcm: chunk.pcmBase64, rate: chunk.rate });
+          if (voiceGuard.isCurrent(token))
+            ui("speak", {
+              pcm: chunk.pcmBase64,
+              rate: chunk.rate,
+              voice: "tts",
+            });
         },
       );
     })
@@ -3969,8 +3974,9 @@ function connect() {
     onUsage: (usage, keyId) => recordUsage(usage, keyId),
     onAudio: (chunk) => {
       if (config.geminiVoice === false) return;
-      liveSpokeAt = Date.now();
-      ui("speak", { pcm: chunk.pcm, rate: chunk.rate || 24000 });
+      // First Live chunk cancels queued/playing TTS: one voice.
+      if (voiceGuard.liveChunk().first) ui("speak-stop");
+      ui("speak", { pcm: chunk.pcm, rate: chunk.rate || 24000, voice: "live" });
     },
     rotateKey: async (status) => rotateKey(status),
     prepare,
