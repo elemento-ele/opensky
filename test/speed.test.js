@@ -117,7 +117,7 @@ test("common tasks plan locally, zero model rounds for steps", () => {
   // stays with the model instead of landing on Google.
   assert.equal(planTask("search the weather").name, "web-search");
   assert.equal(planTask("google the news").name, "web-search");
-  assert.equal(planTask("search in youtube for cats"), null);
+  assert.equal(planTask("search in youtube for cats").name, "youtube-search");
   assert.equal(planTask("search discord bots").name, "web-search");
   // "for" is filler, not part of the query, in Discord or on Google.
   for (const phrase of [

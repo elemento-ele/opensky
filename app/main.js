@@ -80,7 +80,8 @@ const { parseDictation, isRefusal } = require("./dictation");
 const { stepDelayMs, openDelayMs } = require("./continuous");
 const { pointerDelayMs, TaskTimer, typingRoute } = require("./speed");
 const { installCrashGuards, RendererRecovery } = require("./crash-guard");
-const { intentPrompt } = require("./intent");
+const { intentPrompt, parseSwitch, SwitchGuard } = require("./intent");
+const switchGuard = new SwitchGuard();
 // Never auto-close: stray throws/rejections log + show in panel
 // footer, app stays alive. Only the person's own quit closes it.
 let quitting = false;
@@ -434,7 +435,10 @@ function rememberRequest(text, { internal = false } = {}) {
   if (shouldResetRecovery({ clean, lastGoal, internal }))
     recoveries = capabilityRetries = recoveryStartedAt = 0;
   if (!internal) clearRecoveryTimer();
-  if (clean) lastGoal = clean;
+  // A correction switch ("isko chod kar ye kar") must not overwrite
+  // the old goal before run() cancels it and blocks its target.
+  if (clean && !(parseSwitch(clean).isSwitch && lastGoal && !internal))
+    lastGoal = clean;
   request = {
     text,
     number: numberCommand(text, numbers.active, config.language),
@@ -2960,6 +2964,9 @@ function doing({ action, text, pane }) {
     return tr("Opening {name}", {
       name: text.replace(/^\w/, (c) => c.toUpperCase()),
     });
+  // Clear status: say exactly what is being clicked/typed now.
+  if (action.includes("click") && text) return `Clicking ${text}…`;
+  if (action === "type" && text) return `Typing ${String(text).slice(0, 40)}…`;
   return tr(
     {
       move: "Moving the mouse",
@@ -3287,6 +3294,15 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       if (windowOnly.active) scopedBatch([s]);
     }
     const a = s.action;
+    if (
+      !localOnly &&
+      ["click", "double_click", "right_click", "open"].includes(a) &&
+      switchGuard.blocks(s.text || "")
+    ) {
+      // Switched-away target: skip, never do the opposite work.
+      status("Ok, wo chod diya tha, ye nahi karta.");
+      continue;
+    }
     if (!localOnly) status(doing(s));
     if (token !== epoch) throw Error("Cancelled");
     const pointerInput = a.includes("click") || a === "scroll" || a === "drag";
@@ -4780,6 +4796,25 @@ async function run(input, command) {
   if (browserCommand(input))
     return end("note", tr("Type browser commands in the bar."));
   acted = false;
+  // Correction switch: stop old task + queued steps first (cancel
+  // bumps epoch), block old target, friendly restate, new goal only.
+  const sw = command === undefined ? parseSwitch(input, lastGoal) : null;
+  if (sw?.isSwitch) {
+    cancel();
+    clearRecoveryTimer();
+    recoveries = capabilityRetries = recoveryStartedAt = 0;
+    switchGuard.block(lastGoal);
+    switchGuard.block(sw.cancelled);
+    status(sw.restate);
+    speakStatus(sw.restate);
+    if (!sw.newText) return end("note", sw.ask);
+    input = sw.newText;
+    lastGoal = sw.newText;
+    request = { text: input, number: undefined };
+  } else if (command === undefined) {
+    // Explicitly asking again unblocks a switched-away target.
+    switchGuard.reask(input);
+  }
   if (command === undefined) numbers.clear();
   const step =
     command === undefined

@@ -144,14 +144,15 @@ function planTask(text = "") {
   // phrasing that names Discord as the place searches Discord:
   // "google cats in discord", "search cats inside discord",
   // "search in discord for cats", "search discord for cats".
-  const discordPlan = (query) => ({
+  const discordPlan = (rawQuery) => ({
+    // "for" is filler: "search for cats in discord" -> "cats".
     name: "discord-search",
     verify: true,
     steps: [
       { action: "open", text: "discord" },
       { action: "wait", seconds: 1 },
       { action: "press", text: "primary+k" },
-      { action: "type", text: query },
+      { action: "type", text: rawQuery.replace(/^for\s+/, "") },
     ],
   });
   m =
@@ -159,6 +160,27 @@ function planTask(text = "") {
     /^search (?:in|on|inside) discord (?:for )?(.+)$/.exec(t) ||
     /^search discord for (.+)$/.exec(t);
   if (m) return discordPlan(m[1]);
+  // YouTube search, English + Hinglish.
+  m =
+    /^(?:search|find) (.+?) (?:on|in) youtube$/.exec(t) ||
+    /^youtube (?:par|pe|mein|me) (.+?) (?:search|chalao|lagao)(?: karo)?$/.exec(
+      t,
+    ) ||
+    /^(?:search|find) (?:on|in) youtube (?:for )?(.+)$/.exec(t);
+  if (m)
+    return {
+      name: "youtube-search",
+      verify: false,
+      steps: [
+        { action: "open", text: "browser" },
+        { action: "press", text: "primary+l" },
+        {
+          action: "type",
+          text: "youtube.com/results?search_query=" + encodeURIComponent(m[1]),
+        },
+        { action: "press", text: "enter" },
+      ],
+    };
   m = /^(?:search|google) (.+?)(?: on google)?$/.exec(t);
   // "search the weather" is a plain web search; only a place phrase
   // ("search in youtube ...") stays with the model, never Google.
@@ -171,7 +193,9 @@ function planTask(text = "") {
         { action: "press", text: "primary+l" },
         {
           action: "type",
-          text: "google.com/search?q=" + encodeURIComponent(m[1]),
+          text:
+            "google.com/search?q=" +
+            encodeURIComponent(m[1].replace(/^for\s+/, "")),
         },
         { action: "press", text: "enter" },
       ],
@@ -192,6 +216,24 @@ function planTask(text = "") {
         },
         { action: "press", text: "enter" },
       ],
+    };
+  // Files: downloads/documents folder, English + Hinglish.
+  m =
+    /^(?:open|kholo) (downloads|documents|desktop)(?: folder)?$/.exec(t) ||
+    /^(downloads|documents|desktop)(?: folder)? (?:kholo|open karo)$/.exec(t);
+  if (m)
+    return {
+      name: "open-folder",
+      verify: false,
+      steps: [{ action: "open", text: m[1] }],
+    };
+  // Hinglish verb-last open: "discord kholo", "chrome kholo".
+  m = /^([a-z0-9][a-z0-9 -]*?) (?:kholo|khol do|open karo)$/.exec(t);
+  if (m && !/\b(search|scroll|click)\b/.test(m[1]))
+    return {
+      name: "open-app",
+      verify: false,
+      steps: [{ action: "open", text: m[1].trim() }],
     };
   m = /^open ([a-z0-9-]+\.(?:com|in|io|net|org))$/.exec(t);
   if (m)
