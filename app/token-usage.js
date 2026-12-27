@@ -32,8 +32,15 @@ const quotaMessage = (message) =>
     String(message || ""),
   );
 
-const dayKey = (at = new Date()) => {
+// A bad timestamp (provider reply, restored state) must never crash
+// accounting or land usage in a "NaN-NaN-NaN" day: fall back to now.
+const validDate = (at) => {
   const date = at instanceof Date ? at : new Date(at);
+  return Number.isFinite(date.getTime()) ? date : new Date();
+};
+
+const dayKey = (at = new Date()) => {
+  const date = validDate(at);
   const pad = (n) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 };
@@ -52,7 +59,7 @@ function recordUsage(
   state,
   { provider, keyId, model, usage, at, keepModelSince },
 ) {
-  const when = at ? new Date(at) : new Date();
+  const when = at ? validDate(at) : new Date();
   const next = structuredClone(state || {});
   next.days ??= {};
   const day = dayKey(when);
@@ -109,10 +116,11 @@ function recordUsage(
 
 function recordSwitch(state, { provider, model, from, to, at }) {
   const next = structuredClone(state || {});
+  const when = (at ? validDate(at) : new Date()).toISOString();
   next.switches = [
     ...(next.switches || []),
     {
-      at: (at ? new Date(at) : new Date()).toISOString(),
+      at: when,
       provider,
       model: model || "",
       from,
@@ -121,7 +129,7 @@ function recordSwitch(state, { provider, model, from, to, at }) {
   ].slice(-50);
   next.modelSince = {
     key: `${provider}:${model || ""}:${to}`,
-    at: (at ? new Date(at) : new Date()).toISOString(),
+    at: when,
   };
   return next;
 }
