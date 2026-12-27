@@ -1,42 +1,71 @@
-/* The bar and the sheet that opens below it. See design/COMPONENTS.md. */
+/* The bar and the sheet that opens below it. See design/COMPONENTS.md.
+   Approved fork look: a separate black pill, then a separate wide dark
+   panel below it. This conflicts with DESIGN.md night-blue surface and
+   Windows corner tokens; the approved preview wins in this fork. */
 #bar {
-  --command-height: 44px;
-  /* Approved fork look: black pill, thin blue outline. This conflicts
-     with DESIGN.md night-blue surface and Windows corner tokens. */
-  background: var(--color-well);
-  border: 1px solid var(--color-sky);
-  border-radius: calc(var(--command-height) / 2);
+  --command-height: 64px;
+  --approved-black: color-mix(in srgb, black 94%, white);
+  --approved-panel: color-mix(in srgb, black 93%, white);
+  --approved-key: color-mix(in srgb, black 88%, white);
+  --approved-auto: color-mix(in srgb, black 90%, white);
+  --approved-line: color-mix(in srgb, black 84%, white);
+  --approved-track: color-mix(in srgb, black 82%, white);
+  --approved-muted: color-mix(in srgb, white 62%, black);
+  --approved-soft: color-mix(in srgb, white 86%, black);
+  --approved-active: color-mix(in srgb, var(--color-sky) 22%, black);
+  --approved-radius-panel: 20px;
+  --approved-radius-key: 12px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
   margin: 0 auto;
-  overflow: hidden;
   transition: width var(--motion-move) var(--ease-out);
   width: 300px;
 }
 #command {
-  align-items: center;
-  display: flex;
-  gap: 9px;
-  height: var(--command-height);
-  padding: 0 6px 0 7px;
-}
-#command img {
   -webkit-app-region: drag;
-  border-radius: var(--radius-small);
-  flex: none;
-  height: 28px;
-  width: 28px;
+  align-items: center;
+  background: var(--approved-black);
+  border: 1.5px solid var(--color-sky);
+  border-radius: calc(var(--command-height) / 2);
+  box-shadow: 0 10px 28px color-mix(in srgb, black 35%, transparent);
+  display: flex;
+  gap: 12px;
+  height: var(--command-height);
+  padding: 9px 12px 9px 20px;
+}
+#command button,
+#command input {
+  -webkit-app-region: no-drag;
 }
 #prompt {
   background: none;
   border: 0;
   flex: 1;
+  font-size: calc(var(--size-label) * 1.29);
   min-width: 0;
   outline: 0;
   text-overflow: ellipsis;
   user-select: text;
 }
 #prompt::placeholder {
-  color: var(--color-text-3);
+  color: var(--approved-soft);
   opacity: 1;
+}
+/* Plain mic/gear/send icons in the pill. No filled blue circle. */
+#command .rnd,
+#command .rnd.mic,
+#command .rnd.stop {
+  background: transparent;
+  color: var(--color-text);
+  height: 38px;
+  width: 38px;
+}
+#command .rnd:hover {
+  background: var(--approved-key);
+}
+#command .rnd svg {
+  width: 20px;
 }
 #words {
   flex: 1;
@@ -68,7 +97,7 @@
 /* Always in the Tab order, but it takes no room until it’s needed. Then it
    takes room from the field, so the bar and the microphone stay put. */
 #gear {
-  margin-left: -9px;
+  margin-left: -12px;
   opacity: 0;
   overflow: hidden;
   transition:
@@ -81,7 +110,13 @@
 #gear:focus-visible {
   margin-left: 0;
   opacity: 1;
-  width: 30px;
+  width: 38px;
+}
+/* The approved token look has only ring + mic on the right. */
+#bar:has(#sheet[data-kind="tokens"]:not([hidden])) #gear {
+  margin-left: -12px;
+  opacity: 0;
+  width: 0;
 }
 #carry {
   white-space: nowrap;
@@ -101,21 +136,21 @@
 #token-ring {
   animation: token-breathe 4.6s ease-in-out infinite;
   flex: none;
-  height: 36px;
+  height: 46px;
   position: relative;
-  width: 36px;
+  width: 46px;
 }
 #token-ring svg {
-  height: 36px;
+  height: 46px;
   transform: rotate(-90deg);
-  width: 36px;
+  width: 46px;
 }
 #token-ring circle {
   fill: none;
-  stroke-width: 3;
+  stroke-width: 4;
 }
 .ring-track {
-  stroke: var(--color-fill);
+  stroke: var(--approved-track);
 }
 .ring-value {
   stroke: var(--color-sky);
@@ -126,40 +161,41 @@
 }
 #token-percent {
   display: grid;
-  font-size: var(--size-caption);
-  font-weight: 700;
+  font-size: calc(var(--size-system) * 0.92);
+  font-weight: 800;
   inset: 0;
   place-items: center;
   position: absolute;
 }
 @media (prefers-reduced-motion: reduce) {
   #token-ring,
-  .token-panel > div {
-    min-width: 0;
-  }
   .token-big-ring {
     animation: none;
   }
 }
-.token-panel {
+/* Wide token panel, same layout as the approved HTML preview:
+   big ring left, model/stats/keys/auto right, timeline below. */
+.token-top {
+  align-items: center;
   display: grid;
-  gap: var(--space-4);
-  grid-template-columns: 118px 1fr;
+  gap: 18px;
+  grid-template-columns: 150px 1fr;
 }
 .token-big-ring {
   animation: token-breathe 4.6s ease-in-out infinite;
-  height: 112px;
+  height: 142px;
+  margin: auto;
   position: relative;
-  width: 112px;
+  width: 142px;
 }
 .token-big-ring svg {
-  height: 112px;
+  height: 142px;
   transform: rotate(-90deg);
-  width: 112px;
+  width: 142px;
 }
 .token-big-ring circle {
   fill: none;
-  stroke-width: 7;
+  stroke-width: 9;
 }
 .token-center {
   align-items: center;
@@ -171,75 +207,184 @@
   text-align: center;
 }
 .token-center b {
-  font-size: var(--size-title);
+  font-size: calc(var(--size-title) * 1.15);
+  line-height: 1;
 }
-.token-center small,
-.token-sub {
-  color: var(--color-text-2);
-  font-size: var(--size-caption);
+.token-center small {
+  color: var(--approved-muted);
+  font-size: var(--size-system);
+  margin-top: 5px;
+}
+.token-right {
+  min-width: 0;
 }
 .token-model {
-  font-size: var(--size-heading);
-  font-weight: 700;
+  font-size: calc(var(--size-heading) * 1.24);
+  font-weight: 800;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.token-sub {
+  color: var(--approved-muted);
+  font-size: var(--size-caption);
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .token-stats {
-  display: grid;
-  gap: var(--space-2);
-  grid-template-columns: repeat(3, 1fr);
-  margin-top: var(--space-3);
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 18px;
+  margin-top: 14px;
+}
+.token-stats > div {
+  min-width: 0;
 }
 .token-stats b {
   display: block;
+  font-size: var(--size-lead);
+  white-space: nowrap;
 }
 .token-stats span {
-  color: var(--color-text-2);
-  font-size: var(--size-caption);
+  color: var(--approved-muted);
+  font-size: var(--size-system);
+  white-space: nowrap;
 }
 .token-keys {
   display: grid;
-  gap: var(--space-2);
-  grid-template-columns: repeat(3, 1fr);
-  margin-top: var(--space-3);
+  gap: 8px;
+  grid-template-columns: repeat(4, 1fr);
+  margin-top: 16px;
 }
 .token-key {
+  background: var(--approved-key);
+  border: 1px solid var(--approved-line);
+  border-radius: var(--approved-radius-key);
+  color: var(--approved-soft);
+  font-size: var(--size-caption);
   min-width: 0;
-  overflow-wrap: anywhere;
-  background: var(--color-fill);
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-tile);
-  padding: var(--space-2);
+  overflow: hidden;
+  padding: 9px 6px;
   text-align: center;
+  text-overflow: ellipsis;
+  transition:
+    background var(--motion-move) var(--ease-out),
+    border-color var(--motion-move) var(--ease-out),
+    transform var(--motion-move) var(--ease-out);
+  white-space: nowrap;
 }
 .token-key small {
-  color: var(--color-text-2);
+  color: var(--approved-muted);
   display: block;
-  font-size: var(--size-caption);
+  font-size: var(--size-system);
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .token-key.active {
+  background: var(--approved-active);
   border-color: var(--color-sky);
+  color: var(--color-text);
+  transform: translateY(-2px);
 }
 .token-key.limit-over {
-  opacity: 0.45;
+  opacity: 0.35;
   text-decoration: line-through;
+}
+.token-auto {
+  margin-top: 16px;
+}
+.token-auto button.ln {
+  background: var(--approved-auto);
+  border-radius: var(--approved-radius-key);
+  margin: 0;
+  padding: 11px 13px;
+  width: 100%;
+}
+.token-auto button.ln::before {
+  display: none;
+}
+.token-auto button.ln:hover:not(:disabled) {
+  background: var(--approved-key);
+}
+.token-auto .ln small {
+  color: var(--approved-muted);
 }
 .token-queue {
   display: flex;
-  font-size: var(--size-caption);
-  gap: var(--space-3);
-  justify-content: space-between;
-  margin-top: var(--space-3);
+  margin-top: 18px;
+}
+.token-step {
+  color: var(--approved-muted);
+  flex: 1;
+  font-size: var(--size-system);
+  min-width: 0;
+  padding: 0 4px;
+  position: relative;
   text-align: center;
 }
-.token-queue b {
+.token-step::before {
+  background: var(--color-off);
+  border-radius: 50%;
+  content: "";
   display: block;
-  font-size: var(--size-label);
+  height: 10px;
+  margin: 0 auto 7px;
+  position: relative;
+  width: 10px;
+  z-index: 1;
 }
+.token-step::after {
+  background: var(--approved-track);
+  content: "";
+  height: 2px;
+  left: calc(-50% + 8px);
+  position: absolute;
+  right: calc(50% + 8px);
+  top: 5px;
+}
+.token-step:first-child::after {
+  display: none;
+}
+.token-step.now {
+  color: var(--color-text);
+  font-weight: 700;
+}
+.token-step.now::before {
+  background: var(--color-sky);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--color-sky) 16%, transparent);
+}
+.token-step b,
+.token-step span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.token-log {
+  color: var(--color-ice);
+  font-size: var(--size-caption);
+  margin-top: 12px;
+}
+/* Separate panel below the pill, with a real gap between them. */
 #sheet,
 #settings {
-  max-height: calc(var(--room) - var(--command-height));
+  background: var(--approved-panel);
+  border: 0;
+  border-radius: var(--approved-radius-panel);
+  box-shadow: inset 0 0 0 1px var(--approved-line);
+  margin-top: 14px;
+  max-height: calc(var(--room) - var(--command-height) - 14px);
   overflow: auto;
   overscroll-behavior: contain;
   padding: 4px 16px 16px;
+}
+#sheet[data-kind="tokens"] {
+  padding: 18px;
 }
 #settings {
   /* Each page restores its own scroll position when its contents change. */
@@ -247,9 +392,9 @@
   padding-bottom: 8px;
 }
 /* The same page change hides the command and frees its space for the list. */
-#bar:has(#sheet:not([hidden])),
-#bar:has(#settings:not([hidden])) {
-  border-radius: var(--radius-sheet);
+#bar.paged #settings {
+  margin-top: 0;
+  max-height: var(--room);
 }
 #bar.paged {
   --command-height: 0px;

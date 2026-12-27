@@ -13,15 +13,23 @@ const area = { x: -1440, y: 30, width: 1440, height: 850 };
 test("the bar is compact and Settings opens around the same center", () => {
   const bar = new BarBounds();
   const initial = bar.place(area, null);
-  assert.deepEqual(initial, { x: -870, y: 37, width: 300, height: 46 });
+  assert.deepEqual(initial, { x: -870, y: 37, width: 300, height: 64 });
   const settings = bar.place(area, initial, { width: 352, height: 622 });
   assert.deepEqual(settings, { x: -896, y: 37, width: 352, height: 622 });
   assert.deepEqual(bar.place(area, settings, compact), initial);
 });
 
+test("the wide token panel fits around the same center", () => {
+  const bar = new BarBounds();
+  const initial = bar.place(area, null);
+  const tokens = bar.place(area, initial, { width: 680, height: 420 });
+  assert.deepEqual(tokens, { x: -1060, y: 37, width: 680, height: 420 });
+  assert.deepEqual(bar.place(area, tokens, compact), initial);
+});
+
 test("a reply or Settings near a display edge never loses the dragged position", () => {
   const bar = new BarBounds();
-  const dragged = { x: -300, y: 830, ...compact };
+  const dragged = { x: -300, y: 812, ...compact };
   const reply = bar.place(area, dragged, { width: 352, height: 211 });
   assert.deepEqual(reply, { x: -352, y: 669, width: 352, height: 211 });
   const settings = bar.place(area, reply, { width: 352, height: 622 });
@@ -48,7 +56,7 @@ test("the bar never leaves a small display or takes a broken size", () => {
   assert.deepEqual(large, { x: 0, y: 29, width: 320, height: 490 });
   const tiny = bar.place(small, null, { width: 1, height: -5 });
   assert.equal(tiny.width, 180);
-  assert.equal(tiny.height, 46);
+  assert.equal(tiny.height, 64);
 });
 
 const primary = {
@@ -200,7 +208,7 @@ test("the bar opens on the display in use until somebody drags it", () => {
     x: 1440 + 960 - 150,
     y: 7,
     width: 300,
-    height: 46,
+    height: 64,
   });
   const back = layout.open(main, layout.last);
   assert.deepEqual(back, first);
@@ -220,7 +228,7 @@ test("a wrong place right after the bar appears isn’t a drag", () => {
     getDisplayMatching: ({ x }) => (x < 0 ? secondary : primary),
   };
   const corner = { x: 0, y: 0, ...compact };
-  const wide = { width: 372, height: 46 };
+  const wide = { width: 372, height: 64 };
   const start = bar.place(primary.workArea, null);
   const there = bar.open(secondary.workArea, start);
   assert.deepEqual(bar.fit(screen, there), there);

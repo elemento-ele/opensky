@@ -1,5 +1,5 @@
 // The bar at rest. It only grows when there is something to show.
-const compact = { width: 300, height: 46 };
+const compact = { width: 300, height: 64 };
 
 // Keep the bar's top center as its anchor. A panel that grows near a
 // display edge may have to shift, but closing it should undo that shift.
@@ -48,7 +48,8 @@ class BarBounds {
   place(area, current, size = compact) {
     const within = (value, low, high) =>
       Math.min(high, Math.max(low, Math.ceil(value)));
-    const width = within(size.width, 180, Math.min(area.width, 480));
+    // The token panel is 680 wide; other sheets stay narrower.
+    const width = within(size.width, 180, Math.min(area.width, 720));
     const height = within(size.height, compact.height, area.height - 24);
     if (!current) {
       this.center = area.x + area.width / 2;

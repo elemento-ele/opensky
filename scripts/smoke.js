@@ -178,7 +178,7 @@ app.whenReady().then(() => {
 function checkCompactBounds(bar) {
   const bounds = bar.getBounds();
   if (process.platform !== "win32") {
-    assert.deepEqual([bounds.width, bounds.height], [300, 46]);
+    assert.deepEqual([bounds.width, bounds.height], [300, 64]);
     return;
   }
 
@@ -193,7 +193,7 @@ function checkCompactBounds(bar) {
   const [left, top, right, bottom] = rect;
   assert.deepEqual(
     [right - left, bottom - top],
-    [Math.round(300 * scaleFactor), Math.round(46 * scaleFactor)],
+    [Math.round(300 * scaleFactor), Math.round(64 * scaleFactor)],
   );
 }
 
@@ -403,7 +403,7 @@ app
       `);
       await check("innerWidth === 352 && Math.abs(innerHeight - 296) <= 1");
       await check(
-        '$("settings").offsetHeight === 252 && getComputedStyle($("sheet")).maxHeight === "252px"',
+        '$("settings").offsetHeight === 218 && getComputedStyle($("sheet")).maxHeight === "218px"',
       );
       assert.deepEqual(
         await run(`[1416, 876, 320].map(height => {
@@ -412,9 +412,9 @@ app
           return ["settings", "sheet"].map(id => getComputedStyle($(id)).maxHeight);
         })`),
         [
-          ["1348px", "1348px"],
-          ["808px", "808px"],
-          ["252px", "252px"],
+          ["1314px", "1314px"],
+          ["774px", "774px"],
+          ["218px", "218px"],
         ],
       );
       // Restoring a page can read layout before the next resize callback.
@@ -432,8 +432,8 @@ app
           return [more, sizes()];
         })()`),
         [
-          [0, 296, "296px"],
-          [44, 252, "252px"],
+          [0, 296, "282px"],
+          [64, 218, "218px"],
         ],
       );
       const layout = () =>
@@ -458,7 +458,7 @@ app
       );
       // Each Back step returns to the row that opened that page.
       const before = await layout();
-      assert.equal(before.command, 44);
+      assert.equal(before.command, 64);
       // At a display size such as 125%, these end between two pixels.
       const end = before.content - before.height;
       assert(Math.abs(before.top - end) <= 1, `${before.top}, not ${end}`);
@@ -502,8 +502,8 @@ app
       await run('$("settings").querySelector(".head button").click()');
       assert(await run("document.activeElement === " + row("More")));
       const shorter = await layout();
-      assert.equal(shorter.height, 192);
-      assert.equal(shorter.command, 44);
+      assert.equal(shorter.height, 158);
+      assert.equal(shorter.command, 64);
       assert(shorter.top > before.top && shorter.bottom < 1);
       // Back can grow the page before the native window has caught up.
       await run(row("More") + ".click()");
@@ -514,7 +514,7 @@ app
           $("settings").querySelector(".head button").click();
           [$("command").getBoundingClientRect().top, $("settings").offsetHeight];
         `),
-        [1, 252],
+        [0, 218],
       );
       await check("Math.abs(innerHeight - 296) <= 1");
       assert.deepEqual(await layout(), before);
@@ -1222,10 +1222,10 @@ app
     // The renderer and the frameless native window must agree on the size.
     // An invisible larger window could still intercept desktop clicks.
     await run('over = false; closeSheet(); show("idle")');
-    await check("innerWidth === 300 && innerHeight === 46");
+    await check("innerWidth === 300 && innerHeight === 64");
     checkCompactBounds(bar);
     await run('finish({ kind: "reply", text: "مرحبا ".repeat(200) })');
-    await check("innerHeight > 200 && innerHeight < 340 && innerWidth === 352");
+    await check("innerHeight > 200 && innerHeight <= 360 && innerWidth === 352");
     const reply = 'document.querySelector(".reply")';
     await check(
       `panel.scrollWidth <= panel.clientWidth && ${reply}.scrollHeight > ${reply}.clientHeight`,
@@ -1278,7 +1278,7 @@ app
     );
     await until(() => !bar.isVisible(), "Esc to close the reply, then hide");
     secondLaunch([], false);
-    await check('$("sheet").hidden && innerHeight === 46');
+    await check('$("sheet").hidden && innerHeight === 64');
     await run('finish({ kind: "reply", text: "Over budget. ".repeat(200) })');
     await check(`${reply}.scrollHeight > ${reply}.clientHeight`);
     await run(`${reply}.scrollTop = ${reply}.scrollHeight`);
@@ -1289,13 +1289,13 @@ app
     await until(() => !bar.isVisible(), "Close to hide the reply and bar");
     secondLaunch([], false);
     await check(
-      '$("sheet").hidden && innerWidth === 300 && innerHeight === 46',
+      '$("sheet").hidden && innerWidth === 300 && innerHeight === 64',
     );
     await run('$("gear").click()');
     await check('innerWidth === 352 && page === "main"');
     await run('$("gear").click()');
     await check(
-      "innerWidth === 300 && innerHeight === 46 && document.activeElement === input",
+      "innerWidth === 300 && innerHeight === 64 && document.activeElement === input",
     );
     console.log("Compact bar, long reply and settings round trip passed");
     await send("label مرحبًا");
@@ -1332,15 +1332,15 @@ app
           panel.onmouseenter();
           return r.x + r.width / 2;
         })()`);
-        await check('$("gear").offsetWidth === 30');
+        await check('$("gear").offsetWidth === 38');
         if (process.platform === "win32") checkCompactBounds(bar);
         else assert.equal(bar.getBounds().width, 300);
         assert(
           await run(
-            `!$("go").hidden && $("go").contains(document.elementFromPoint(${micCenter}, 23))`,
+            `!$("go").hidden && $("go").contains(document.elementFromPoint(${micCenter}, 32))`,
           ),
           await run(
-            `JSON.stringify([$("go").getBoundingClientRect().x, $("go").getBoundingClientRect().width, $("token-ring").getBoundingClientRect().x, document.elementFromPoint(${micCenter}, 23)?.id, document.elementFromPoint(${micCenter}, 23)?.className])`,
+            `JSON.stringify([$("go").getBoundingClientRect().x, $("go").getBoundingClientRect().width, $("token-ring").getBoundingClientRect().x, document.elementFromPoint(${micCenter}, 32)?.id, document.elementFromPoint(${micCenter}, 32)?.className])`,
           ),
         );
         // The bar can change while the button is down. That draws the icon
@@ -1740,7 +1740,7 @@ app
     await check('voice && audioReady && mode === "listening"');
     // Listening is visible and Stop is always in reach.
     await check(
-      'innerHeight === 46 && !$("wave").hidden && !$("stop").hidden && $("stop").getBoundingClientRect().right <= innerWidth',
+      'innerHeight === 64 && !$("wave").hidden && !$("stop").hidden && $("stop").getBoundingClientRect().right <= innerWidth',
     );
     bar.webContents.send("ui", "partial", "where did I go over budget");
     await check(

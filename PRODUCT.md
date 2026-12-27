@@ -361,7 +361,7 @@ Opensky can only see and click if your computer allows it. Each system does this
 
 ## The bar
 
-The bar is Opensky, most of the time. It’s a black pill near the top of the screen, 300 by 46, with a thin blue outline, “Control computer”, a soft-breathing token ring and the microphone on the right. Pressing the ring shows the current model and key, context or quota left when that is honestly known, tokens used today, every saved key for the service, and which key comes next. It gets bigger only when it has something to show, and it shrinks back.
+The bar is Opensky, most of the time. It’s a separate black pill near the top of the screen, 300 by 64 at rest, with a thin blue outline, “Control computer”, a soft-breathing token ring and a plain microphone icon on the right, with no app logo. Pressing the ring opens a separate wide dark panel below the pill, about 680 wide: a big soft-breathing ring on the left, the current model and key, context or quota left when that is honestly known, tokens used today, every saved key for the service in one row, auto-switch, and a Now/Next/Backup timeline. It gets bigger only when it has something to show, and it shrinks back.
 
 Press <kbd>Ctrl</kbd> + <kbd>Space</kbd> (<kbd>⌃</kbd> <kbd>Space</kbd> on a Mac) and it opens and starts listening. Talk, or just type and it stops listening. Drag the Opensky icon to move the bar, including on GNOME with Wayland.
 

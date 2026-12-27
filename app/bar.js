@@ -35,10 +35,13 @@ video.muted = true;
 
 // The window is transparent, so it must never be larger than what is drawn.
 // Grow it before the bar grows and shrink it after, or the edges are cut off.
-let size = { width: 300, height: 46 },
+let size = { width: 300, height: 64 },
   shrink;
 const measure = document.createElement("canvas").getContext("2d");
 function wantedWidth() {
+  // The approved token panel is wide: ring left, keys in one row.
+  if (!$("sheet").hidden && $("sheet").dataset.kind === "tokens")
+    return Math.min(680, Math.max(352, (screen.availWidth || 680) - 16));
   if (!$("sheet").hidden || !$("settings").hidden) return 352;
   // Pointing at the bar shows Settings in the field's room. Growing from the
   // center would move the microphone out from under the pointer.
@@ -196,7 +199,7 @@ function tokenPanelNodes() {
       ? tr("Context size unknown")
       : tr("No usage reported yet");
   const ringSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  ringSvg.setAttribute("viewBox", "0 0 112 112");
+  ringSvg.setAttribute("viewBox", "0 0 142 142");
   for (const [cls, offset] of [
     ["ring-track", null],
     ["ring-value", percent === null ? 100 : 100 - percent],
@@ -206,9 +209,9 @@ function tokenPanelNodes() {
       "circle",
     );
     circle.setAttribute("class", cls);
-    circle.setAttribute("cx", "56");
-    circle.setAttribute("cy", "56");
-    circle.setAttribute("r", "48");
+    circle.setAttribute("cx", "71");
+    circle.setAttribute("cy", "71");
+    circle.setAttribute("r", "60");
     if (offset !== null) {
       circle.setAttribute("pathLength", "100");
       circle.style.strokeDasharray = "100";
@@ -236,7 +239,9 @@ function tokenPanelNodes() {
           ? tr("limit over")
           : key.active
             ? tr("active") +
-              (key.left !== null ? " · " + compactNumber(key.left) : "")
+              (key.left !== null
+                ? " · " + compactNumber(key.left) + " " + tr("left")
+                : "")
             : key.left !== null
               ? compactNumber(key.left) + " " + tr("left")
               : key.knownRequests
@@ -244,9 +249,17 @@ function tokenPanelNodes() {
                 : key.requests + " " + tr("requests, tokens unknown"),
       ),
     );
+  const step = (cls, label, model, detail) =>
+    h(
+      ".token-step" + cls,
+      null,
+      h("b", null, label),
+      h("span", null, model),
+      h("span", null, detail),
+    );
   return [
     h(
-      ".token-panel",
+      ".token-top",
       null,
       h(
         ".token-big-ring",
@@ -266,7 +279,7 @@ function tokenPanelNodes() {
         ),
       ),
       h(
-        "div",
+        ".token-right",
         null,
         h(".token-model", null, modelName(token.model) || token.model),
         h(
@@ -285,7 +298,7 @@ function tokenPanelNodes() {
               "b",
               null,
               token.today.knownRequests
-                ? compactNumber(token.today.total)
+                ? token.today.total.toLocaleString()
                 : "—",
             ),
             h("span", null, tr("tokens today")),
@@ -303,46 +316,51 @@ function tokenPanelNodes() {
             h("span", null, tr("model since")),
           ),
         ),
+        h(".token-keys", null, ...token.keys.map(keyButton)),
+        h(
+          ".token-auto",
+          null,
+          toggles(
+            tr("Auto-switch keys"),
+            tr("Same provider, limit ends → next key"),
+            token.autoSwitch,
+            (on) => sky.invoke("keys", "autoSwitch", { on }).then(applyPrefs),
+          ),
+        ),
       ),
-    ),
-    h(".token-keys", null, ...token.keys.map(keyButton)),
-    toggles(
-      tr("Auto-switch keys"),
-      tr("Same provider, limit ends → next key"),
-      token.autoSwitch,
-      (on) => sky.invoke("keys", "autoSwitch", { on }).then(applyPrefs),
     ),
     h(
       ".token-queue",
       null,
-      h(
-        "div",
-        null,
-        h("b", null, tr("Now")),
-        (modelName(token.model) || token.model) +
-          (active ? " · " + active.name : "") +
-          " · " +
-          clockTime(token.modelSince),
+      step(
+        ".now",
+        tr("Now"),
+        modelName(token.model) || token.model,
+        (active ? active.name + " · " : "") + clockTime(token.modelSince),
       ),
-      h(
-        "div",
-        null,
-        h("b", null, tr("Next")),
+      step(
+        "",
+        tr("Next"),
+        token.queue.next
+          ? modelName(token.queue.next.model) || token.queue.next.model
+          : tr("No key left"),
         token.queue.next
           ? token.queue.next.keyName + " · " + tr("auto")
-          : tr("No key left"),
+          : tr("auto"),
       ),
-      h(
-        "div",
-        null,
-        h("b", null, tr("Backup")),
+      step(
+        "",
+        tr("Backup"),
         token.queue.backup
           ? tr(serviceName(token.queue.backup.provider))
           : tr("No backup set"),
+        token.queue.backup ? tr("other provider") : tr("auto"),
       ),
     ),
     ...token.switches.map((entry) =>
-      tip(
+      h(
+        "p.token-log",
+        null,
         clockTime(entry.at) +
           " — " +
           tr("switched key") +

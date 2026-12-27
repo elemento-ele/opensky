@@ -1,3 +1,5 @@
+const fs = require("node:fs");
+const path = require("node:path");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
@@ -234,4 +236,31 @@ test("entering a key in setup keeps earlier keys for the same service", () => {
   const meta = keyMetadata(config, "google", {});
   assert.equal(meta.length, 2);
   assert.equal(readKey("google", config, storage, {}), "AIza-second");
+});
+
+test("token look matches the approved wide preview layout", () => {
+  const read = (name) =>
+    fs.readFileSync(path.join(__dirname, "..", "app", name), "utf8");
+  const html = read("bar.html");
+  const css = read("bar.css");
+  const js = read("bar.js");
+  // Separate pill: no app logo, plain mic, ring before mic.
+  assert.ok(!html.includes("assets/icon.svg"));
+  assert.ok(html.indexOf('id="token-ring"') < html.indexOf('id="go"'));
+  assert.match(css, /#command \.rnd\.mic[\s\S]*?background: transparent/);
+  assert.match(css, /#sheet\[data-kind="tokens"\] \{\s*padding: 18px/);
+  // Wide panel: big ring left, stats one row, four keys one row.
+  assert.match(js, /dataset\.kind === "tokens"[\s\S]*?680/);
+  assert.match(css, /\.token-top \{[\s\S]*?grid-template-columns: 150px 1fr/);
+  assert.match(css, /\.token-stats \{[\s\S]*?flex-wrap: nowrap/);
+  assert.match(
+    css,
+    /\.token-keys \{[\s\S]*?grid-template-columns: repeat\(4, 1fr\)/,
+  );
+  assert.match(css, /\.token-step::before/);
+  assert.match(css, /animation: token-breathe 4\.6s ease-in-out infinite/);
+  assert.match(
+    css,
+    /prefers-reduced-motion: reduce[\s\S]*?\.token-big-ring \{\s*animation: none/,
+  );
 });
