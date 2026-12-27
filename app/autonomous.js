@@ -262,6 +262,11 @@ const voiceJoinRoutes = (channel) => [
 // with the request, so "read this" never stops at one screen.
 function expandGoal(input) {
   const text = clean(input);
+  // Benchmark first: a long multi-task job is a checklist, never
+  // one task looped forever (stuck = switch route, then next task).
+  const benchmark = require("./benchmark");
+  if (benchmark.isBenchmarkRequest(input))
+    return { kind: "benchmark", plan: benchmark.benchmarkPlan() };
   // End-to-end flows first (mail verify, login, install...): their
   // plan is the whole job, before generic read/open/search goals.
   const flow = require("./flows").expandFlow(input);
@@ -385,7 +390,10 @@ function goalPrompt(input) {
     `Full goal (${goal.kind}): do the whole job, not one literal step.\n` +
     goal.plan.map((step, i) => `${i + 1}. ${step}`).join("\n") +
     "\n" +
-    require("./flows").guardPrompt
+    require("./flows").guardPrompt +
+    (goal.kind === "benchmark"
+      ? "\n" + require("./benchmark").benchmarkPrompt
+      : "")
   );
 }
 
